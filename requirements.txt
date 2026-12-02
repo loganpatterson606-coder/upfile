@@ -1,0 +1,9 @@
+flask==3.0.3
+flask-cors==4.0.1
+requests==2.32.3
+dnspython==2.6.1
+beautifulsoup4==4.12.3
+cryptography==42.0.8
+gunicorn==22.0.0
+urllib3==2.2.2
+lxml==5.2.2
