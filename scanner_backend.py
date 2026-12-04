@@ -187,7 +187,7 @@ def check_ssl(host: str) -> list:
                 try:
                     pub_key = cert.public_key()
                     key_size = pub_key.key_size
-                    if key_size < 2048:
+                    if pub_key.__class__.__name__ == 'RSAPublicKey' and key_size < 2048:
                         findings.append({"id": "SSL-WEAK_KEY", "name": "Weak Certificate Key",
                             "severity": "HIGH", "status": "VULNERABLE",
                             "detail": f"RSA key size {key_size} bits is below recommended 2048.",
@@ -276,66 +276,53 @@ def check_dns(host: str) -> list:
 
 
 def check_common_paths(base_url: str) -> list:
+    """Require content signatures; a generic HTTP 200 is not evidence of exposure."""
     findings = []
-    sensitive_paths = [
-        ("/.env", "Environment File Exposed", "CRITICAL"),
-        ("/.git/HEAD", "Git Repository Exposed", "CRITICAL"),
-        ("/.git/config", "Git Config Exposed", "CRITICAL"),
-        ("/wp-config.php", "WordPress Config Exposed", "CRITICAL"),
-        ("/config.php", "PHP Config File Exposed", "HIGH"),
-        ("/phpinfo.php", "PHPInfo Exposed", "HIGH"),
-        ("/admin", "Admin Panel Exposed", "MEDIUM"),
-        ("/wp-admin/", "WordPress Admin Exposed", "MEDIUM"),
-        ("/administrator/", "Joomla Admin Exposed", "MEDIUM"),
-        ("/robots.txt", "Robots.txt (info leak)", "LOW"),
-        ("/sitemap.xml", "Sitemap Exposed", "INFO"),
-        ("/.htaccess", ".htaccess Exposed", "HIGH"),
-        ("/backup.zip", "Backup Archive Exposed", "CRITICAL"),
-        ("/backup.sql", "SQL Backup Exposed", "CRITICAL"),
-        ("/db.sql", "Database Dump Exposed", "CRITICAL"),
-        ("/server-status", "Apache Server Status", "HIGH"),
-        ("/server-info", "Apache Server Info", "HIGH"),
-        ("/.DS_Store", "macOS Metadata Exposed", "MEDIUM"),
-        ("/crossdomain.xml", "Flash Crossdomain Policy", "LOW"),
-        ("/api/swagger.json", "API Schema Exposed", "MEDIUM"),
-        ("/swagger.json", "Swagger Docs Exposed", "MEDIUM"),
-        ("/openapi.json", "OpenAPI Spec Exposed", "MEDIUM"),
-        ("/api/v1/", "API Endpoint Reachable", "INFO"),
-        ("/.well-known/security.txt", "Security.txt (info)", "INFO"),
-        ("/debug", "Debug Endpoint", "HIGH"),
-        ("/actuator", "Spring Actuator Exposed", "HIGH"),
-        ("/actuator/env", "Spring Actuator Env", "CRITICAL"),
-        ("/metrics", "Metrics Endpoint", "MEDIUM"),
+    paths = [
+        ('/.env', 'Environment File Exposed', 'CRITICAL'), ('/.git/HEAD', 'Git Repository Exposed', 'CRITICAL'),
+        ('/.git/config', 'Git Config Exposed', 'CRITICAL'), ('/.htaccess', '.htaccess Exposed', 'HIGH'),
+        ('/backup.sql', 'SQL Backup Exposed', 'CRITICAL'), ('/db.sql', 'Database Dump Exposed', 'CRITICAL'),
+        ('/server-status', 'Apache Server Status', 'HIGH'), ('/server-info', 'Apache Server Info', 'HIGH'),
+        ('/actuator', 'Spring Actuator Exposed', 'HIGH'), ('/actuator/env', 'Spring Actuator Env', 'CRITICAL'),
+        ('/debug', 'Debug Endpoint', 'HIGH'), ('/metrics', 'Metrics Endpoint', 'MEDIUM'),
+        ('/robots.txt', 'Robots.txt', 'INFO'), ('/sitemap.xml', 'Sitemap', 'INFO'),
+        ('/.well-known/security.txt', 'Security.txt', 'INFO'),
     ]
-
-    def check_path(path_tuple):
-        path, name, severity = path_tuple
+    def verified(path, body):
+        low = body.lower()
+        if path == '/.env': return bool(re.search(r'(?m)^[A-Z][A-Z0-9_]*\\s*=\\s*\\S+', body))
+        if path == '/.git/HEAD': return bool(re.search(r'(?m)^ref:\\s+refs/', body))
+        if path == '/.git/config': return '[core]' in low and 'repositoryformatversion' in low
+        if path == '/.htaccess': return bool(re.search(r'(?im)^\\s*(rewriteengine|rewriterule|require all|deny from)\\b', body))
+        if path in ('/backup.sql', '/db.sql'): return bool(re.search(r'(?im)^\\s*(CREATE TABLE|INSERT INTO|-- MySQL dump)', body))
+        if path == '/server-status': return 'apache server status' in low and 'server uptime' in low
+        if path == '/server-info': return 'server information' in low and 'apache' in low
+        if path == '/actuator': return '"_links"' in body and 'health' in low
+        if path == '/actuator/env': return 'propertysources' in low
+        if path == '/debug': return any(x in low for x in ('debug toolbar','debug mode','stack trace','traceback (most recent call'))
+        if path == '/metrics': return bool(re.search(r'(?m)^[a-zA-Z_:][a-zA-Z0-9_:]*\\s+[-+0-9]', body))
+        if path == '/robots.txt': return 'user-agent:' in low
+        if path == '/sitemap.xml': return '<urlset' in low or '<sitemapindex' in low
+        if path == '/.well-known/security.txt': return 'contact:' in low or 'expires:' in low
+        return False
+    def check(entry):
+        path, name, severity = entry
         try:
-            r = requests.get(base_url + path, timeout=5,
-                             headers={"User-Agent": UA}, allow_redirects=False, verify=False)
-            if r.status_code in [200, 206]:
-                snippet = r.text[:200].replace("\n", " ").strip()
-                return {
-                    "id": f"PATH-{path.strip('/').replace('/','_').replace('.','').upper() or 'ROOT'}",
-                    "name": name,
-                    "severity": severity,
-                    "status": "VULNERABLE",
-                    "detail": f"Resource accessible at {path} (HTTP {r.status_code})",
-                    "evidence": snippet or f"HTTP {r.status_code}"
-                }
-        except:
-            pass
-        return None
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
-        results = ex.map(check_path, sensitive_paths)
-
-    for r in results:
-        if r:
-            findings.append(r)
-
+            target = urllib.parse.urljoin(base_url.rstrip('/') + '/', path.lstrip('/'))
+            r = requests.get(target, timeout=5, headers={'User-Agent': UA}, allow_redirects=False, verify=False)
+            if r.status_code not in (200,206): return None
+            body = r.text[:50000]
+            if not verified(path, body): return None
+            info = severity == 'INFO'
+            return {'id':'PATH-'+path.strip('/').replace('/','_').replace('.','').upper(), 'name':name,
+                    'severity':'INFO' if info else severity, 'status':'INFO' if info else 'VULNERABLE',
+                    'detail':'Verified resource signature at '+path+' (HTTP '+str(r.status_code)+').',
+                    'evidence':body[:200].replace('\\n',' ').strip()}
+        except Exception: return None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        for result in ex.map(check, paths):
+            if result: findings.append(result)
     return findings
-
 
 def check_redirects(url: str) -> list:
     findings = []
@@ -547,8 +534,8 @@ def check_port_common(host: str) -> list:
             "id": f"PORT-{port}",
             "name": f"Open Port: {port}/{name}",
             "severity": "INFO" if is_expected else severity,
-            "status": "PASS" if is_expected else "VULNERABLE",
-            "detail": f"Port {port} ({name}) is open and reachable from outside.",
+            "status": "PASS" if is_expected else "INFO",
+            "detail": f"Port {port} ({name}) is reachable; an open port alone does not establish a vulnerability.",
             "evidence": f"{host}:{port} → open"
         })
 
@@ -765,168 +752,29 @@ def enrich(findings: list, module_name: str) -> list:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def check_payment(url: str) -> list:
+    """Passive payment checks only; never probe guessed order or webhook endpoints."""
     findings = []
-    parsed = urllib.parse.urlparse(url)
-    host = parsed.netloc or parsed.path
-
     try:
-        r = requests.get(url, timeout=TIMEOUT, headers={"User-Agent": UA},
-                         allow_redirects=True, verify=False)
-        soup = BeautifulSoup(r.text, "html.parser")
-        content = r.text
-        final_url = r.url
-
-        # 1. Payment page served over HTTP
-        if final_url.startswith("http://"):
-            findings.append({"id": "PAY-NO_HTTPS", "name": "Payment Page Not Over HTTPS",
-                "severity": "CRITICAL", "status": "VULNERABLE",
-                "detail": "Payment data transmitted over unencrypted HTTP — full exposure to MITM.",
-                "evidence": f"Final URL: {final_url}"})
-
-        # 2. Card data in URL parameters (GET forms)
-        forms = soup.find_all("form")
+        r = requests.get(url, timeout=TIMEOUT, headers={'User-Agent': UA}, allow_redirects=True, verify=False)
+        soup = BeautifulSoup(r.text, 'html.parser')
+        forms = []
+        for form in soup.find_all('form'):
+            fields = ' '.join((x.get('name','')+' '+x.get('id','')+' '+x.get('placeholder','')).lower() for x in form.find_all('input'))
+            if any(k in fields for k in ('card','credit','debit','cvv','cvc','expiry','expiration','pan')): forms.append(form)
+        if not forms: return findings
         for i, form in enumerate(forms):
-            action = form.get("action", "").lower()
-            method = form.get("method", "get").lower()
-            inputs = form.find_all("input")
-            input_names = [inp.get("name", "").lower() for inp in inputs]
-            input_placeholders = [inp.get("placeholder", "").lower() for inp in inputs]
-            all_text = " ".join(input_names + input_placeholders)
-            is_payment_form = any(kw in all_text for kw in
-                ["card", "credit", "debit", "cvv", "cvc", "expir", "pan", "visa", "mastercard", "amex"])
-            if is_payment_form:
-                if method == "get":
-                    findings.append({"id": "PAY-CARD_IN_PARAMS", "name": "Card Data Submitted via GET",
-                        "severity": "CRITICAL", "status": "VULNERABLE",
-                        "detail": "Payment form uses GET method — card data visible in URL and server logs.",
-                        "evidence": f"Form action={action}"})
-                else:
-                    findings.append({"id": "PAY-FORM_POST_OK", "name": "Payment Form Uses POST",
-                        "severity": "INFO", "status": "PASS",
-                        "detail": "Payment form correctly uses POST method.", "evidence": ""})
-
-                # Check for inline card handling (not using iframe/hosted fields)
-                has_iframe = bool(soup.find("iframe"))
-                script_srcs = [s.get("src","") for s in soup.find_all("script") if s.get("src")]
-                uses_hosted = any(any(p in s for p in ["stripe.com","braintree","paypal",
-                    "square","adyen","checkout.com","klarna","pay.google","applepay"])
-                    for s in script_srcs)
-                if not has_iframe and not uses_hosted:
-                    findings.append({"id": "PAY-INLINE_CARD", "name": "Possible Inline Card Data Handling",
-                        "severity": "HIGH", "status": "VULNERABLE",
-                        "detail": "Payment form does not appear to use a hosted payment iframe or recognised PSP SDK. Raw card data may be handled server-side.",
-                        "evidence": f"No Stripe/Braintree/PayPal scripts or iframes found on payment form page"})
-                else:
-                    findings.append({"id": "PAY-HOSTED_FIELDS_OK", "name": "Hosted Payment Fields Detected",
-                        "severity": "INFO", "status": "PASS",
-                        "detail": f"Page uses hosted payment integration.", "evidence": f"Scripts: {[s for s in script_srcs if any(p in s for p in ['stripe','braintree','paypal','square','adyen'])]}"})
-
-        # 3. Mixed content on page (HTTP resources on HTTPS page)
-        if final_url.startswith("https://"):
-            http_resources = re.findall(r'(?:src|href|action)=["\']http://[^"\']+["\']', content)
-            if http_resources:
-                findings.append({"id": "PAY-MIXED_CONTENT", "name": "Mixed Content on Payment Page",
-                    "severity": "HIGH", "status": "VULNERABLE",
-                    "detail": "HTTPS page loads HTTP resources — script injection vector for card skimming.",
-                    "evidence": str(http_resources[:3])})
-
-        # 4. CSP on payment page
-        csp = r.headers.get("content-security-policy", "")
-        if not csp:
-            findings.append({"id": "PAY-NO_CSP_PAY", "name": "No CSP on Payment Page (Magecart Risk)",
-                "severity": "HIGH", "status": "VULNERABLE",
-                "detail": "Without CSP, injected scripts can skim card data in real time (Magecart-style attacks).",
-                "evidence": "Content-Security-Policy: (absent)"})
-
-        # 5. Subresource Integrity on external scripts
-        external_scripts = [s for s in soup.find_all("script") if s.get("src","").startswith("http")]
-        sri_missing = [s.get("src") for s in external_scripts if not s.get("integrity")]
-        if sri_missing:
-            findings.append({"id": "PAY-NO_SUBRESOURCE_INTEGRITY", "name": "External Scripts Without SRI",
-                "severity": "HIGH", "status": "VULNERABLE",
-                "detail": "External scripts lack integrity hashes — supply chain compromise undetectable.",
-                "evidence": str(sri_missing[:3])})
-
-        # 6. Amount tampering probe (heuristic)
-        pay_paths = ["/checkout", "/payment", "/pay", "/order", "/cart/checkout",
-                     "/api/checkout", "/api/payment", "/api/order"]
-        for path in pay_paths:
-            test_url = url.rstrip("/") + path
-            try:
-                resp = requests.get(test_url, timeout=4, headers={"User-Agent": UA},
-                                    allow_redirects=False, verify=False)
-                if resp.status_code == 200:
-                    findings.append({"id": "PAY-AMOUNT_TAMPER", "name": f"Checkout Endpoint Found: {path}",
-                        "severity": "MEDIUM", "status": "VULNERABLE",
-                        "detail": f"Checkout endpoint reachable at {path}. Verify server-side price validation — client-submitted amounts are a common tampering vector.",
-                        "evidence": f"HTTP {resp.status_code} at {test_url}"})
-                    break
-            except:
-                pass
-
-        # 7. Webhook endpoints
-        webhook_paths = ["/webhook", "/webhooks", "/webhook/payment", "/api/webhook",
-                         "/payment/webhook", "/stripe/webhook", "/paypal/ipn"]
-        for path in webhook_paths:
-            test_url = url.rstrip("/") + path
-            try:
-                resp = requests.post(test_url, json={"event": "payment.succeeded", "amount": 0.01},
-                                     timeout=4, headers={"User-Agent": UA}, verify=False)
-                if resp.status_code not in [404, 405, 410]:
-                    findings.append({"id": "PAY-INSECURE_WEBHOOK", "name": f"Payment Webhook Endpoint: {path}",
-                        "severity": "HIGH", "status": "VULNERABLE",
-                        "detail": "Webhook endpoint responds to unsigned POST — fake payment events may be accepted without signature verification.",
-                        "evidence": f"HTTP {resp.status_code} to unsigned POST at {path}"})
-                    break
-            except:
-                pass
-
-        # 8. Order IDOR probe
-        order_paths = ["/orders/1", "/api/orders/1", "/order/1", "/invoice/1",
-                       "/transaction/1", "/api/transaction/1"]
-        for path in order_paths:
-            test_url = url.rstrip("/") + path
-            try:
-                resp = requests.get(test_url, timeout=4, headers={"User-Agent": UA},
-                                    allow_redirects=False, verify=False)
-                if resp.status_code == 200:
-                    findings.append({"id": "PAY-IDOR_ORDER", "name": f"Order/Transaction IDOR Probe: {path}",
-                        "severity": "HIGH", "status": "VULNERABLE",
-                        "detail": "Order or transaction endpoint returns HTTP 200 without authentication — test manually for IDOR (access other users' orders by ID enumeration).",
-                        "evidence": f"HTTP {resp.status_code} at {test_url} (unauthenticated)"})
-                    break
-            except:
-                pass
-
-        # 9. Rate limiting on payment endpoints
-        limit_paths = ["/checkout", "/payment", "/pay", "/api/payment"]
-        for path in limit_paths:
-            test_url = url.rstrip("/") + path
-            statuses = []
-            try:
-                for _ in range(6):
-                    resp = requests.post(test_url, json={"test": 1}, timeout=3,
-                                         headers={"User-Agent": UA}, verify=False)
-                    statuses.append(resp.status_code)
-                if 429 not in statuses:
-                    findings.append({"id": "PAY-NO_RATE_LIMIT", "name": f"No Rate Limiting on Payment Endpoint: {path}",
-                        "severity": "MEDIUM", "status": "VULNERABLE",
-                        "detail": "6 rapid requests returned no 429 — endpoint may allow bruteforce of card numbers or CVV values.",
-                        "evidence": f"Status codes: {statuses}"})
-                else:
-                    findings.append({"id": "PAY-RATE_LIMIT_OK", "name": f"Rate Limiting Active: {path}",
-                        "severity": "INFO", "status": "PASS",
-                        "detail": "429 response seen — rate limiting in place.", "evidence": f"Statuses: {statuses}"})
-                break
-            except:
-                pass
-
+            if form.get('method','get').lower() == 'get':
+                findings.append({'id':'PAY-CARD_IN_PARAMS-'+str(i),'name':'Card Data Submitted via GET','severity':'CRITICAL','status':'VULNERABLE',
+                    'detail':'A form containing card fields uses GET, which can expose submitted values in URLs and logs.','evidence':'Form action='+form.get('action','')})
+        if r.url.startswith('http://'):
+            findings.append({'id':'PAY-NO_HTTPS','name':'Payment Form Not Served Over HTTPS','severity':'CRITICAL','status':'VULNERABLE',
+                'detail':'A page containing payment-card fields was served over HTTP.','evidence':r.url})
+        if not r.headers.get('content-security-policy'):
+            findings.append({'id':'PAY-NO_CSP_PAY','name':'Payment Page Missing CSP','severity':'MEDIUM','status':'INFO',
+                'detail':'Payment form page has no CSP response header; review as a hardening opportunity.','evidence':'Content-Security-Policy: absent'})
     except Exception as e:
-        findings.append({"id": "PAY-ERROR", "name": "Payment Check Error",
-            "severity": "INFO", "status": "ERROR", "detail": str(e), "evidence": ""})
-
+        findings.append({'id':'PAY-ERROR','name':'Payment Check Error','severity':'INFO','status':'ERROR','detail':str(e),'evidence':''})
     return findings
-
 
 def run_scan(url: str, q: queue.Queue):
     parsed = urllib.parse.urlparse(url)
