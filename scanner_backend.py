@@ -103,9 +103,9 @@ def check_headers(url: str) -> list:
             findings.append({
                 "id": "HDR-SERVER_BANNER",
                 "name": "Server Version Disclosure",
-                "severity": "LOW",
-                "status": "VULNERABLE",
-                "detail": "Server header reveals software and version — aids targeted attacks.",
+                "severity": "INFO",
+                "status": "INFO",
+                "detail": "Server header discloses implementation details; informational hardening observation.",
                 "evidence": f"Server: {server}"
             })
 
@@ -115,9 +115,9 @@ def check_headers(url: str) -> list:
             findings.append({
                 "id": "HDR-X_POWERED_BY",
                 "name": "Technology Disclosure (X-Powered-By)",
-                "severity": "LOW",
-                "status": "VULNERABLE",
-                "detail": "Backend technology stack exposed in response headers.",
+                "severity": "INFO",
+                "status": "INFO",
+                "detail": "X-Powered-By discloses implementation details; informational hardening observation.",
                 "evidence": f"X-Powered-By: {powered}"
             })
 
