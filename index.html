@@ -1544,12 +1544,12 @@ function buildCard(f) {
   // Keep deterministic fixes; generate AI guidance on demand when no curated fix exists.
   let fixHtml = "";
   if (f.fix) {
-    fixHtml = \`<div class="fix-block">\${f.fix}</div>\`;
+    fixHtml = `<div class="fix-block">${f.fix}</div>`;
   } else if (f.status === "PASS") {
-    fixHtml = \`<div class="fix-block">Configuration is correct — no changes needed.</div>\`;
+    fixHtml = `<div class="fix-block">Configuration is correct — no changes needed.</div>`;
   } else {
-    fixHtml = \`<button class="btn-ai-fix" type="button" id="\${uid}-ai">✨ Generate AI remediation</button>
-      <div class="fix-block" id="\${uid}-ai-result">Generate evidence-based remediation steps for this finding.</div>\`;
+    fixHtml = `<button class="btn-ai-fix" type="button" id="${uid}-ai">✨ Generate AI remediation</button>
+      <div class="fix-block" id="${uid}-ai-result">Generate evidence-based remediation steps for this finding.</div>`;
   }
 
   const div = document.createElement("div");
@@ -1590,7 +1590,7 @@ async function generateAiRemediation(finding, uid) {
   button.textContent = "Generating…";
   output.textContent = "Generating remediation from the scan evidence…";
   try {
-    const response = await fetch(\`\${BACKEND}/api/ai/remediation\`, {
+    const response = await fetch(`${BACKEND}/api/ai/remediation`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         id: finding.id || "", name: finding.name || "",
