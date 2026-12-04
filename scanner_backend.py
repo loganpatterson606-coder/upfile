@@ -1006,69 +1006,81 @@ def api_scan():
 
 @app.route("/api/ai/remediation", methods=["POST"])
 def api_ai_remediation():
-    """Generate evidence-grounded remediation guidance using a server-side AI key."""
+    """Generate evidence-grounded remediation, falling back to the other configured provider."""
     data = request.get_json(silent=True) or {}
-    allowed = ("id", "name", "severity", "module", "detail", "evidence")
     finding = {}
-    for key in allowed:
+    for key in ("id", "name", "severity", "module", "detail", "evidence"):
         value = data.get(key, "")
         if not isinstance(value, str):
             return jsonify({"error": "Invalid finding data"}), 400
         finding[key] = value[:2000]
     if not finding["name"] or not finding["detail"]:
         return jsonify({"error": "Finding name and detail are required"}), 400
-    provider = os.environ.get("AI_PROVIDER", "gemini").strip().lower()
+
+    primary = os.environ.get("AI_PROVIDER", "gemini").strip().lower()
+    if primary not in ("gemini", "openai"):
+        return jsonify({"error": "AI_PROVIDER must be 'gemini' or 'openai'."}), 400
+    providers = [primary, "openai" if primary == "gemini" else "gemini"]
     try:
         timeout = min(max(int(os.environ.get("AI_TIMEOUT", "25")), 5), 60)
     except ValueError:
         timeout = 25
+
     prompt = (
         "You are a defensive application security engineer. Use only supplied evidence; "
         "do not claim an exploit was confirmed unless evidence says so. Give practical remediation "
         "steps, safe configuration examples where useful, verification steps, and cautions. "
-        "Keep the answer concise.\\n\\n"
-        f"Finding ID: {finding['id']}\\nName: {finding['name']}\\nSeverity: {finding['severity']}\\n"
-        f"Module: {finding['module']}\\nDetail: {finding['detail']}\\nEvidence: {finding['evidence']}"
+        "Keep the answer concise.\n\n"
+        f"Finding ID: {finding['id']}\nName: {finding['name']}\nSeverity: {finding['severity']}\n"
+        f"Module: {finding['module']}\nDetail: {finding['detail']}\nEvidence: {finding['evidence']}"
     )
-    try:
-        if provider == "openai":
-            api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-            if not api_key:
-                return jsonify({"error": "OPENAI_API_KEY is not configured in the server environment."}), 503
-            model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
-            response = requests.post("https://api.openai.com/v1/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={"model": model, "messages": [
-                    {"role": "system", "content": "Provide careful, evidence-based defensive security remediation."},
-                    {"role": "user", "content": prompt}], "temperature": 0.2}, timeout=timeout)
-            response.raise_for_status()
-            result = response.json()["choices"][0]["message"]["content"]
-        elif provider == "gemini":
-            api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-            if not api_key:
-                return jsonify({"error": "GEMINI_API_KEY is not configured in the server environment."}), 503
-            model = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
-            response = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json={"contents": [{"parts": [{"text": prompt}]}],
-                      "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1200}}, timeout=timeout)
-            response.raise_for_status()
-            result = response.json()["candidates"][0]["content"]["parts"][0]["text"]
-        else:
-            return jsonify({"error": "AI_PROVIDER must be 'gemini' or 'openai'."}), 400
-        if not isinstance(result, str) or not result.strip():
-            return jsonify({"error": "The AI provider returned an empty response."}), 502
-        return jsonify({"provider": provider, "remediation": result.strip()})
-    except requests.Timeout:
-        return jsonify({"error": "The AI provider timed out. Please try again."}), 504
-    except requests.HTTPError as exc:
-        status = exc.response.status_code if exc.response is not None else 502
-        return jsonify({"error": f"AI provider request failed (HTTP {status}). Check server key and model settings."}), 502
-    except (KeyError, IndexError, TypeError, ValueError):
-        return jsonify({"error": "The AI provider returned an unexpected response."}), 502
-    except requests.RequestException:
-        return jsonify({"error": "Could not connect to the AI provider."}), 502
+    errors = []
+    for provider in providers:
+        try:
+            if provider == "gemini":
+                api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+                if not api_key:
+                    errors.append("Gemini key is not configured")
+                    continue
+                model = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
+                response = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json={"contents": [{"parts": [{"text": prompt}]}],
+                          "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1200}},
+                    timeout=timeout)
+                response.raise_for_status()
+                result = response.json()["candidates"][0]["content"]["parts"][0]["text"]
+            else:
+                api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+                if not api_key:
+                    errors.append("OpenAI key is not configured")
+                    continue
+                model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+                response = requests.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    json={"model": model, "messages": [
+                        {"role": "system", "content": "Provide careful, evidence-based defensive security remediation."},
+                        {"role": "user", "content": prompt}], "temperature": 0.2},
+                    timeout=timeout)
+                response.raise_for_status()
+                result = response.json()["choices"][0]["message"]["content"]
+
+            if isinstance(result, str) and result.strip():
+                return jsonify({"provider": provider, "remediation": result.strip()})
+            errors.append(f"{provider} returned an empty response")
+        except requests.Timeout:
+            errors.append(f"{provider} timed out")
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else 502
+            errors.append(f"{provider} returned HTTP {status}")
+        except (KeyError, IndexError, TypeError, ValueError):
+            errors.append(f"{provider} returned an unexpected response")
+        except requests.RequestException:
+            errors.append(f"Could not connect to {provider}")
+
+    return jsonify({"error": "AI providers unavailable: " + "; ".join(errors)}), 503
 
 @app.route("/health")
 def health():
