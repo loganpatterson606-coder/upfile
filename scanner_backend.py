@@ -74,12 +74,6 @@ def check_headers(url: str) -> list:
                 "detail": "Browser features (camera, mic, geolocation) not restricted.",
                 "check": lambda v: len(v) > 0
             },
-            "x-xss-protection": {
-                "severity": "LOW",
-                "name": "Missing X-XSS-Protection",
-                "detail": "Legacy XSS filter header absent (relevant for older browsers).",
-                "check": lambda v: len(v) > 0
-            },
         }
 
         for header, cfg in security_headers.items():
