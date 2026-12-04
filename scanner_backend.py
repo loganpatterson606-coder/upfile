@@ -880,7 +880,14 @@ def api_ai_remediation():
                           "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1200}},
                     timeout=timeout)
                 response.raise_for_status()
-                result = response.json()["candidates"][0]["content"]["parts"][0]["text"]
+                payload = response.json()
+                candidates = payload.get("candidates") or []
+                if not candidates:
+                    feedback = payload.get("promptFeedback") or {}
+                    reason = feedback.get("blockReason") or payload.get("error", {}).get("message")
+                    raise ValueError("Gemini supplied no candidate" + (": " + str(reason)[:240] if reason else ""))
+                parts = (candidates[0].get("content") or {}).get("parts") or []
+                result = "\\n".join(part.get("text", "") for part in parts if isinstance(part, dict) and part.get("text"))
             else:
                 api_key = os.environ.get("OPENAI_API_KEY", "").strip()
                 if not api_key:
@@ -895,7 +902,20 @@ def api_ai_remediation():
                         {"role": "user", "content": prompt}], "temperature": 0.2},
                     timeout=timeout)
                 response.raise_for_status()
-                result = response.json()["choices"][0]["message"]["content"]
+                payload = response.json()
+                choices = payload.get("choices") or []
+                if not choices:
+                    message = (payload.get("error") or {}).get("message")
+                    raise ValueError("OpenAI supplied no choices" + (": " + str(message)[:240] if message else ""))
+                message = choices[0].get("message") or {}
+                content = message.get("content")
+                if isinstance(content, list):
+                    result = "\\n".join(
+                        item.get("text", "") for item in content
+                        if isinstance(item, dict) and item.get("type") in ("text", "output_text")
+                    )
+                else:
+                    result = content or ""
 
             if isinstance(result, str) and result.strip():
                 return jsonify({"provider": provider, "remediation": result.strip()})
@@ -905,8 +925,9 @@ def api_ai_remediation():
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else 502
             errors.append(f"{provider} returned HTTP {status}")
-        except (KeyError, IndexError, TypeError, ValueError):
-            errors.append(f"{provider} returned an unexpected response")
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            # Keep diagnostics useful without ever returning request headers or API keys.
+            errors.append(f"{provider} response could not be parsed: {str(exc)[:260]}")
         except requests.RequestException:
             errors.append(f"Could not connect to {provider}")
 
