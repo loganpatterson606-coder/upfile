@@ -1537,15 +1537,14 @@ function buildCard(f) {
     toolsHtml = `<div style="font-size:12px;color:var(--txt-muted);padding:6px 0">No specific tool — manual review or general web scanner (Burp Suite, OWASP ZAP).</div>`;
   }
 
-  // Keep deterministic fixes; generate AI guidance on demand when no curated fix exists.
+  // Show the deterministic fix when available, and always offer AI remediation for findings.
   let fixHtml = "";
-  if (f.fix) {
-    fixHtml = `<div class="fix-block">${f.fix}</div>`;
-  } else if (f.status === "PASS") {
+  if (f.status === "PASS") {
     fixHtml = `<div class="fix-block">Configuration is correct — no changes needed.</div>`;
   } else {
-    fixHtml = `<button class="btn-ai-fix" type="button" id="${uid}-ai">✨ Generate AI remediation</button>
-      <div class="fix-block" id="${uid}-ai-result">Generate evidence-based remediation steps for this finding.</div>`;
+    fixHtml = `${f.fix ? `<div class="fix-block">${f.fix}</div>` : ""}
+      <button class="btn-ai-fix" type="button" id="${uid}-ai">✨ Ask AI for a fix</button>
+      <div class="fix-block" id="${uid}-ai-result">Ask AI to analyse this finding and generate remediation steps based on its evidence.</div>`;
   }
 
   const div = document.createElement("div");
@@ -1571,7 +1570,7 @@ function buildCard(f) {
       <div id="${uid}-fix" class="ftab-pane">${fixHtml}</div>
     </div>
   `;
-  if (f.status !== "PASS" && !f.fix) {
+  if (f.status !== "PASS") {
     const aiButton = div.querySelector("#" + uid + "-ai");
     if (aiButton) aiButton.addEventListener("click", () => generateAiRemediation(f, uid));
   }
