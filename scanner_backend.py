@@ -375,40 +375,28 @@ def check_redirects(url: str) -> list:
 def check_cookies(url: str) -> list:
     findings = []
     try:
-        r = requests.get(url, timeout=TIMEOUT, headers={"User-Agent": UA},
-                         allow_redirects=True, verify=False)
+        r = requests.get(url, timeout=TIMEOUT, headers={"User-Agent": UA}, allow_redirects=True, verify=False)
         for cookie in r.cookies:
             issues = []
-            if not cookie.secure:
-                issues.append("Secure flag missing")
-            if not cookie.has_nonstandard_attr("HttpOnly"):
-                issues.append("HttpOnly flag missing")
+            if not cookie.secure: issues.append("Secure flag missing")
+            if not cookie.has_nonstandard_attr("HttpOnly"): issues.append("HttpOnly flag missing")
             samesite = cookie.get_nonstandard_attr("SameSite", "")
-            if not samesite:
-                issues.append("SameSite not set")
-
+            if not samesite: issues.append("SameSite not set")
             if issues:
-                findings.append({
-                    "id": f"COOKIE-{cookie.name.upper()[:20]}",
-                    "name": f"Insecure Cookie: {cookie.name}",
-                    "severity": "MEDIUM",
-                    "status": "VULNERABLE",
-                    "detail": f"Cookie flags missing: {', '.join(issues)}",
-                    "evidence": f"Set-Cookie: {cookie.name}=... {'; '.join(issues)}"
-                })
+                sensitive = bool(re.search(r"(session|sess|auth|token|jwt|login|sid)", cookie.name, re.I))
+                findings.append({"id": "COOKIE-" + cookie.name.upper()[:20],
+                    "name": ("Insecure Session Cookie: " if sensitive else "Cookie Hardening Note: ") + cookie.name,
+                    "severity": "MEDIUM" if sensitive else "INFO",
+                    "status": "VULNERABLE" if sensitive else "INFO",
+                    "detail": "Cookie flags missing: " + ", ".join(issues) + ("" if sensitive else ". This alone does not prove a vulnerability for a non-authentication identifier."),
+                    "evidence": "Set-Cookie: " + cookie.name + "=... " + "; ".join(issues)})
             else:
-                findings.append({
-                    "id": f"COOKIE-{cookie.name.upper()[:20]}_OK",
-                    "name": f"Cookie Secure: {cookie.name}",
-                    "severity": "INFO",
-                    "status": "PASS",
-                    "detail": "Cookie has Secure + HttpOnly flags.",
-                    "evidence": f"{cookie.name}: Secure, HttpOnly, SameSite={samesite}"
-                })
-    except Exception as e:
+                findings.append({"id": "COOKIE-" + cookie.name.upper()[:20] + "_OK", "name": "Cookie Secure: " + cookie.name,
+                    "severity": "INFO", "status": "PASS", "detail": "Cookie has Secure, HttpOnly and SameSite flags.",
+                    "evidence": cookie.name + ": Secure, HttpOnly, SameSite=" + str(samesite)})
+    except Exception:
         pass
     return findings
-
 
 def check_forms(url: str) -> list:
     findings = []
@@ -504,8 +492,8 @@ def check_port_common(host: str) -> list:
         (21, "FTP", "HIGH"), (22, "SSH", "LOW"), (23, "Telnet", "CRITICAL"),
         (25, "SMTP", "MEDIUM"), (53, "DNS", "LOW"), (80, "HTTP", "INFO"),
         (443, "HTTPS", "INFO"), (3306, "MySQL", "CRITICAL"), (5432, "PostgreSQL", "CRITICAL"),
-        (6379, "Redis", "CRITICAL"), (27017, "MongoDB", "CRITICAL"), (8080, "HTTP-Alt", "MEDIUM"),
-        (8443, "HTTPS-Alt", "LOW"), (9200, "Elasticsearch", "CRITICAL"), (5984, "CouchDB", "HIGH"),
+        (6379, "Redis", "CRITICAL"), (27017, "MongoDB", "CRITICAL"), (8080, "HTTP-Alt", "INFO"),
+        (8443, "HTTPS-Alt", "INFO"), (9200, "Elasticsearch", "CRITICAL"), (5984, "CouchDB", "HIGH"),
         (11211, "Memcached", "HIGH"), (2375, "Docker API", "CRITICAL"), (4243, "Docker API", "CRITICAL"),
     ]
 
