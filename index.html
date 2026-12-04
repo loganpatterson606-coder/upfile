@@ -1047,6 +1047,15 @@ html, body {
   .module-item { font-size: 11px; padding: 5px 8px; }
   .summary-bar { grid-template-columns: repeat(2,1fr); }
 }
+
+.btn-ai-fix {
+  display:inline-flex; align-items:center; gap:7px; margin:8px 0;
+  padding:9px 12px; border:1px solid var(--cyan); border-radius:5px;
+  background:var(--cyan-dim); color:var(--cyan); font:600 11px var(--mono); cursor:pointer;
+}
+.btn-ai-fix:disabled { opacity:.55; cursor:wait; }
+#results .fix-block[id$="-ai-result"] { white-space:pre-wrap; line-height:1.65; }
+
 </style>
 </head>
 <body>
@@ -1532,14 +1541,15 @@ function buildCard(f) {
     toolsHtml = `<div style="font-size:12px;color:var(--txt-muted);padding:6px 0">No specific tool — manual review or general web scanner (Burp Suite, OWASP ZAP).</div>`;
   }
 
-  // Build fix HTML
+  // Keep deterministic fixes; generate AI guidance on demand when no curated fix exists.
   let fixHtml = "";
   if (f.fix) {
-    fixHtml = `<div class="fix-block">${f.fix}</div>`;
+    fixHtml = \`<div class="fix-block">\${f.fix}</div>\`;
   } else if (f.status === "PASS") {
-    fixHtml = `<div class="fix-block">Configuration is correct — no changes needed.</div>`;
+    fixHtml = \`<div class="fix-block">Configuration is correct — no changes needed.</div>\`;
   } else {
-    fixHtml = `<div class="fix-block">Refer to the finding detail above and apply the recommended security configuration for this control.</div>`;
+    fixHtml = \`<button class="btn-ai-fix" type="button" id="\${uid}-ai">✨ Generate AI remediation</button>
+      <div class="fix-block" id="\${uid}-ai-result">Generate evidence-based remediation steps for this finding.</div>\`;
   }
 
   const div = document.createElement("div");
@@ -1565,7 +1575,39 @@ function buildCard(f) {
       <div id="${uid}-fix" class="ftab-pane">${fixHtml}</div>
     </div>
   `;
+  if (f.status !== "PASS" && !f.fix) {
+    const aiButton = div.querySelector("#" + uid + "-ai");
+    if (aiButton) aiButton.addEventListener("click", () => generateAiRemediation(f, uid));
+  }
   return div;
+}
+
+async function generateAiRemediation(finding, uid) {
+  const button = document.getElementById(uid + "-ai");
+  const output = document.getElementById(uid + "-ai-result");
+  if (!button || !output) return;
+  button.disabled = true;
+  button.textContent = "Generating…";
+  output.textContent = "Generating remediation from the scan evidence…";
+  try {
+    const response = await fetch(\`\${BACKEND}/api/ai/remediation\`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: finding.id || "", name: finding.name || "",
+        severity: finding.severity || "", module: finding.module || "",
+        detail: finding.detail || "", evidence: finding.evidence || ""
+      })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "AI remediation request failed.");
+    output.textContent = data.remediation || "No remediation text was returned.";
+    button.textContent = "↻ Regenerate remediation";
+  } catch (error) {
+    output.textContent = error.message || "Could not generate remediation.";
+    button.textContent = "Try again";
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function toggleCard(el) {
