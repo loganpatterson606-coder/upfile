@@ -290,17 +290,17 @@ def check_common_paths(base_url: str) -> list:
     ]
     def verified(path, body):
         low = body.lower()
-        if path == '/.env': return bool(re.search(r'(?m)^[A-Z][A-Z0-9_]*\\s*=\\s*\\S+', body))
-        if path == '/.git/HEAD': return bool(re.search(r'(?m)^ref:\\s+refs/', body))
+        if path == '/.env': return bool(re.search(r'(?m)^[A-Z][A-Z0-9_]*\s*=\s*\S+', body))
+        if path == '/.git/HEAD': return bool(re.search(r'(?m)^ref:\s+refs/', body))
         if path == '/.git/config': return '[core]' in low and 'repositoryformatversion' in low
-        if path == '/.htaccess': return bool(re.search(r'(?im)^\\s*(rewriteengine|rewriterule|require all|deny from)\\b', body))
-        if path in ('/backup.sql', '/db.sql'): return bool(re.search(r'(?im)^\\s*(CREATE TABLE|INSERT INTO|-- MySQL dump)', body))
+        if path == '/.htaccess': return bool(re.search(r'(?im)^\s*(rewriteengine|rewriterule|require all|deny from)\b', body))
+        if path in ('/backup.sql', '/db.sql'): return bool(re.search(r'(?im)^\s*(CREATE TABLE|INSERT INTO|-- MySQL dump)', body))
         if path == '/server-status': return 'apache server status' in low and 'server uptime' in low
         if path == '/server-info': return 'server information' in low and 'apache' in low
         if path == '/actuator': return '"_links"' in body and 'health' in low
         if path == '/actuator/env': return 'propertysources' in low
         if path == '/debug': return any(x in low for x in ('debug toolbar','debug mode','stack trace','traceback (most recent call'))
-        if path == '/metrics': return bool(re.search(r'(?m)^[a-zA-Z_:][a-zA-Z0-9_:]*\\s+[-+0-9]', body))
+        if path == '/metrics': return bool(re.search(r'(?m)^[a-zA-Z_:][a-zA-Z0-9_:]*\s+[-+0-9]', body))
         if path == '/robots.txt': return 'user-agent:' in low
         if path == '/sitemap.xml': return '<urlset' in low or '<sitemapindex' in low
         if path == '/.well-known/security.txt': return 'contact:' in low or 'expires:' in low
@@ -317,7 +317,7 @@ def check_common_paths(base_url: str) -> list:
             return {'id':'PATH-'+path.strip('/').replace('/','_').replace('.','').upper(), 'name':name,
                     'severity':'INFO' if info else severity, 'status':'INFO' if info else 'VULNERABLE',
                     'detail':'Verified resource signature at '+path+' (HTTP '+str(r.status_code)+').',
-                    'evidence':body[:200].replace('\\n',' ').strip()}
+                    'evidence':body[:200].replace('\n',' ').strip()}
         except Exception: return None
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         for result in ex.map(check, paths):
