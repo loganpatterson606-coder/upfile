@@ -872,7 +872,7 @@ def api_ai_remediation():
                 if not api_key:
                     errors.append("Gemini key is not configured")
                     continue
-                model = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
+                model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
                 response = requests.post(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                     headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
