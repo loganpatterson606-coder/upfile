@@ -758,12 +758,248 @@ def check_payment(url: str) -> list:
         findings.append({'id':'PAY-ERROR','name':'Payment Check Error','severity':'INFO','status':'ERROR','detail':str(e),'evidence':''})
     return findings
 
-def run_scan(url: str, q: queue.Queue):
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# DEEP SITE DISCOVERY — bounded, same-origin, read-only crawl
+# ─────────────────────────────────────────────────────────────────────────────
+
+def deep_site_discovery(start_url: str) -> list:
+    """Map a bounded portion of the site and passively inspect same-origin pages/assets."""
+    findings = []
+    parsed_start = urllib.parse.urlparse(start_url)
+    origin_host = (parsed_start.hostname or "").lower()
+    origin_port = parsed_start.port
+    origin_scheme = parsed_start.scheme.lower()
+    if origin_scheme not in ("http", "https") or not origin_host:
+        return findings
+
+    def same_origin(candidate):
+        p = urllib.parse.urlparse(candidate)
+        return (p.scheme.lower() in ("http", "https")
+                and (p.hostname or "").lower() == origin_host
+                and p.port == origin_port)
+
+    def safe_page_url(candidate):
+        p = urllib.parse.urlparse(candidate)
+        if not same_origin(candidate) or p.username or p.password:
+            return None
+        if p.path.lower().endswith((".pdf", ".zip", ".gz", ".png", ".jpg", ".jpeg", ".gif",
+                                    ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".mp4", ".mp3")):
+            return None
+        if re.search(r"/(logout|log-out|signout|sign-out|delete|remove|unsubscribe)(?:/|$)", p.path, re.I):
+            return None
+        return urllib.parse.urlunparse((p.scheme, p.netloc, p.path or "/", "", "", ""))
+
+    start = safe_page_url(start_url)
+    if not start:
+        return findings
+
+    queue_pages = [(start, 0)]
+    seen = set()
+    page_rows = []
+    forms_total = 0
+    scripts = set()
+    external_hosts = set()
+    findings_seen = set()
+
+    while queue_pages and len(seen) < 30:
+        page_url, depth = queue_pages.pop(0)
+        if page_url in seen:
+            continue
+        seen.add(page_url)
+        try:
+            response = requests.get(page_url, timeout=7, headers={"User-Agent": UA},
+                                    allow_redirects=True, verify=False, stream=True)
+            final_url = response.url
+            if not same_origin(final_url):
+                response.close()
+                continue
+            content_type = response.headers.get("content-type", "").lower()
+            if "text/html" not in content_type and "application/xhtml+xml" not in content_type:
+                response.close()
+                continue
+            chunks = []
+            total = 0
+            for chunk in response.iter_content(16384):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > 500000:
+                    break
+                chunks.append(chunk)
+            body = b"".join(chunks).decode(response.encoding or "utf-8", errors="replace")
+            headers = {k.lower(): v for k, v in response.headers.items()}
+            status_code = response.status_code
+            response.close()
+            page_rows.append((page_url, status_code, content_type, headers))
+            soup = BeautifulSoup(body, "html.parser")
+
+            # Per-page security header coverage. Missing headers are observations, not proof of exploitability.
+            for header, label in (("content-security-policy", "CSP"),
+                                  ("x-content-type-options", "X-Content-Type-Options"),
+                                  ("referrer-policy", "Referrer-Policy")):
+                if not headers.get(header):
+                    key = ("PAGE-HDR-" + header, page_url)
+                    if key not in findings_seen:
+                        findings_seen.add(key)
+                        findings.append({"id": "DEEP-" + header.upper().replace("-", "_"),
+                            "name": f"Page missing {label}", "severity": "INFO", "status": "INFO",
+                            "detail": "This page response did not include the observed security header. Review based on application requirements.",
+                            "evidence": page_url})
+
+            page_forms = soup.find_all("form")
+            forms_total += len(page_forms)
+            for idx, form in enumerate(page_forms[:15]):
+                method = (form.get("method") or "get").upper()
+                inputs = form.find_all("input")
+                has_password = any((x.get("type") or "").lower() == "password" for x in inputs)
+                names = " ".join((x.get("name") or "").lower() for x in inputs)
+                csrf_hint = any(token in names for token in ("csrf", "_token", "authenticity_token"))
+                if method == "GET" and has_password:
+                    findings.append({"id": f"DEEP-PASSWORD-GET-{len(findings)}",
+                        "name": "Password field in GET form", "severity": "CRITICAL", "status": "VULNERABLE",
+                        "detail": "A discovered form appears to submit a password using GET, which can place credentials in URLs and logs.",
+                        "evidence": page_url + " · form action=" + str(form.get("action", ""))[:180]})
+                elif method == "POST" and not csrf_hint:
+                    findings.append({"id": f"DEEP-CSRF-REVIEW-{len(findings)}",
+                        "name": "POST form needs CSRF review", "severity": "INFO", "status": "INFO",
+                        "detail": "No conventional CSRF token field was visible. Protection may be implemented elsewhere; verify manually.",
+                        "evidence": page_url + " · form action=" + str(form.get("action", ""))[:180]})
+
+            for tag, attr in (("a", "href"), ("area", "href")):
+                for node in soup.find_all(tag):
+                    raw = node.get(attr)
+                    if not raw:
+                        continue
+                    absolute = urllib.parse.urljoin(page_url, raw)
+                    candidate = safe_page_url(absolute)
+                    if candidate and candidate not in seen and depth < 2 and len(seen) + len(queue_pages) < 30:
+                        queue_pages.append((candidate, depth + 1))
+                    elif urllib.parse.urlparse(absolute).hostname and not same_origin(absolute):
+                        external_hosts.add(urllib.parse.urlparse(absolute).hostname.lower())
+
+            for script in soup.find_all("script", src=True):
+                asset = urllib.parse.urljoin(page_url, script.get("src", ""))
+                if same_origin(asset) and len(scripts) < 30:
+                    scripts.add(asset)
+                elif urllib.parse.urlparse(asset).hostname and not same_origin(asset):
+                    external_hosts.add(urllib.parse.urlparse(asset).hostname.lower())
+
+            for link in soup.find_all("link", href=True):
+                asset = urllib.parse.urljoin(page_url, link.get("href", ""))
+                if same_origin(asset) and (asset.lower().split("?")[0].endswith((".js", ".css"))) and len(scripts) < 30:
+                    scripts.add(asset)
+                elif urllib.parse.urlparse(asset).hostname and not same_origin(asset):
+                    external_hosts.add(urllib.parse.urlparse(asset).hostname.lower())
+
+        except requests.RequestException:
+            continue
+        except Exception:
+            continue
+        time.sleep(0.15)
+
+    # Inspect a bounded number of same-origin JavaScript/CSS assets without executing them.
+    asset_count = 0
+    for asset_url in list(scripts)[:30]:
+        try:
+            response = requests.get(asset_url, timeout=6, headers={"User-Agent": UA},
+                                    allow_redirects=True, verify=False, stream=True)
+            if not same_origin(response.url):
+                response.close()
+                continue
+            ctype = response.headers.get("content-type", "").lower()
+            if not any(x in ctype for x in ("javascript", "ecmascript", "text/css")) and not asset_url.lower().split("?")[0].endswith((".js", ".css")):
+                response.close()
+                continue
+            chunks, size = [], 0
+            for chunk in response.iter_content(16384):
+                if not chunk:
+                    continue
+                size += len(chunk)
+                if size > 300000:
+                    break
+                chunks.append(chunk)
+            source = b"".join(chunks).decode("utf-8", errors="replace")
+            response.close()
+            asset_count += 1
+            if re.search(r"sourceMappingURL\s*=", source):
+                findings.append({"id": f"DEEP-SOURCEMAP-{asset_count}",
+                    "name": "JavaScript/CSS source map reference discovered", "severity": "INFO", "status": "INFO",
+                    "detail": "A public asset references a source map. Review whether source maps disclose source code or internal paths.",
+                    "evidence": asset_url})
+            # Report only a redacted pattern indicator; never return token/secret values.
+            secret_patterns = [
+                (r"(?i)\bAKIA[0-9A-Z]{16}\b", "AWS access-key-like string"),
+                (r"(?i)\bAIza[0-9A-Za-z_-]{30,}\b", "Google API-key-like string"),
+                (r"(?i)\bgh[pousr]_[A-Za-z0-9]{30,}\b", "GitHub token-like string"),
+                (r"(?i)\bsk_live_[0-9A-Za-z]{16,}\b", "Live payment secret-key-like string"),
+            ]
+            for pattern, label in secret_patterns:
+                if re.search(pattern, source):
+                    findings.append({"id": "DEEP-POSSIBLE-SECRET-" + str(asset_count) + "-" + str(len(findings)),
+                        "name": "Possible hard-coded secret pattern in public asset", "severity": "HIGH", "status": "INFO",
+                        "detail": f"Found a {label} pattern in a publicly served asset. This is unverified; rotate only if confirmed to be a real secret.",
+                        "evidence": asset_url + " · value deliberately redacted"})
+        except Exception:
+            continue
+
+    inventory = [
+        f"HTML pages visited: {len(page_rows)} (crawl limit 30; depth limit 2)",
+        f"Same-origin JS/CSS assets inspected: {asset_count}",
+        f"Forms discovered: {forms_total}",
+        f"External hostnames referenced: {len(external_hosts)}",
+    ]
+    if page_rows:
+        inventory.append("Discovered pages: " + ", ".join(row[0] for row in page_rows[:18]))
+    if external_hosts:
+        inventory.append("External hosts: " + ", ".join(sorted(external_hosts)[:15]))
+    findings.insert(0, {"id": "DEEP-SITE-INVENTORY", "name": "Website discovery inventory",
+        "severity": "INFO", "status": "INFO",
+        "detail": "Read-only crawl completed with bounded page and asset limits. This is an inventory, not proof of security.",
+        "evidence": "\n".join(inventory)})
+    return findings
+
+
+def send_discord_completion(webhook_url: str, result: dict) -> bool:
+    """Send a compact completion notice only to Discord webhook endpoints."""
+    if not webhook_url:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(webhook_url)
+        host = (parsed.hostname or "").lower()
+        if (parsed.scheme != "https" or host not in ("discord.com", "discordapp.com")
+                or not parsed.path.startswith("/api/webhooks/") or parsed.username or parsed.password):
+            return False
+        summary = result.get("summary", {})
+        findings = result.get("findings", [])
+        top = [f"• **{f.get('severity','INFO')}** {str(f.get('name','Finding'))[:140]}"
+               for f in findings if f.get("status") == "VULNERABLE"][:10]
+        inventory = next((f for f in findings if f.get("id") == "DEEP-SITE-INVENTORY"), None)
+        pages_line = ""
+        if inventory:
+            first = (inventory.get("evidence") or "").splitlines()
+            pages_line = next((x for x in first if x.startswith("HTML pages visited:")), "")
+        lines = [
+            f"**Target:** {str(result.get('target',''))[:180]}",
+            f"**Security score:** {result.get('score', 0)}/100",
+            f"**Findings:** {summary.get('CRITICAL',0)} critical · {summary.get('HIGH',0)} high · {summary.get('MEDIUM',0)} medium · {summary.get('LOW',0)} low",
+        ]
+        if pages_line:
+            lines.append("**Discovery:** " + pages_line)
+        lines.extend(top or ["No confirmed vulnerable-status findings were reported."])
+        payload = {"content": "🔎 **NOVA scan completed**\n" + "\n".join(lines)}
+        response = requests.post(webhook_url, json=payload, timeout=8, allow_redirects=False)
+        return response.status_code in (200, 204)
+    except Exception:
+        return False
+
+def run_scan(url: str, q: queue.Queue, deep: bool = True, discord_webhook: str = ""):
     parsed = urllib.parse.urlparse(url)
     if not parsed.scheme:
         url = "https://" + url
         parsed = urllib.parse.urlparse(url)
-    host = parsed.netloc or parsed.path
+    host = parsed.hostname or parsed.netloc
 
     checks = [
         ("Security Headers",    lambda: check_headers(url)),
@@ -777,27 +1013,30 @@ def run_scan(url: str, q: queue.Queue):
         ("Open Ports",          lambda: check_port_common(host)),
         ("Payment Security",    lambda: check_payment(url)),
     ]
+    if deep:
+        checks.append(("Deep Website Discovery", lambda: deep_site_discovery(url)))
 
     all_findings = []
     for name, fn in checks:
         q.put({"type": "progress", "module": name, "status": "running"})
         try:
-            results = fn()
-            results = enrich(results, name)
+            results = enrich(fn(), name)
             all_findings.extend(results)
             q.put({"type": "progress", "module": name, "status": "done",
                    "count": len([r for r in results if r["status"] == "VULNERABLE"])})
         except Exception as e:
             q.put({"type": "progress", "module": name, "status": "error", "error": str(e)})
 
-    # Summary
     sev_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
     all_findings.sort(key=lambda x: sev_order.get(x["severity"], 5))
     counts = {s: len([f for f in all_findings if f["severity"] == s and f["status"] == "VULNERABLE"])
               for s in ["CRITICAL", "HIGH", "MEDIUM", "LOW"]}
     score = max(0, 100 - counts["CRITICAL"]*20 - counts["HIGH"]*10 - counts["MEDIUM"]*5 - counts["LOW"]*2)
-
-    q.put({"type": "done", "findings": all_findings, "summary": counts, "score": score, "target": url})
+    result = {"findings": all_findings, "summary": counts, "score": score, "target": url}
+    if discord_webhook:
+        sent = send_discord_completion(discord_webhook, result)
+        result["discord_notified"] = sent
+    q.put({"type": "done", **result})
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -810,15 +1049,34 @@ def index():
 
 @app.route("/api/scan", methods=["POST"])
 def api_scan():
-    data = request.get_json()
-    url = data.get("url", "").strip()
-    if not url:
+    data = request.get_json(silent=True) or {}
+    url = data.get("url", "")
+    if not isinstance(url, str) or not url.strip():
         return jsonify({"error": "No URL provided"}), 400
+    url = url.strip()
+    if len(url) > 2048:
+        return jsonify({"error": "URL is too long"}), 400
+    if not urllib.parse.urlparse(url).scheme:
+        url = "https://" + url
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        return jsonify({"error": "Enter a valid HTTP or HTTPS website URL"}), 400
+    deep = data.get("deep_scan", True) is True
+    webhook = data.get("discord_webhook", "")
+    if webhook is None:
+        webhook = ""
+    if not isinstance(webhook, str) or len(webhook) > 500:
+        return jsonify({"error": "Invalid Discord webhook value"}), 400
+    if webhook:
+        wp = urllib.parse.urlparse(webhook)
+        if (wp.scheme != "https" or (wp.hostname or "").lower() not in ("discord.com", "discordapp.com")
+                or not wp.path.startswith("/api/webhooks/") or wp.username or wp.password):
+            return jsonify({"error": "Webhook must be a Discord webhook URL"}), 400
 
     q = queue.Queue()
 
     def stream():
-        t = threading.Thread(target=run_scan, args=(url, q), daemon=True)
+        t = threading.Thread(target=run_scan, args=(url, q, deep, webhook), daemon=True)
         t.start()
         while True:
             try:
