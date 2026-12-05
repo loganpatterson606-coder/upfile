@@ -847,6 +847,19 @@ html, body {
 .sum-MEDIUM   { color: var(--amber); }
 .sum-LOW      { color: var(--cyan); }
 
+
+/* Deep scan controls */
+.scan-options{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:10px 20px;background:rgba(13,18,32,.88);border-bottom:1px solid var(--border)}
+.deep-toggle{display:flex;align-items:center;gap:8px;color:var(--cyan);font:10px var(--mono);letter-spacing:.06em;white-space:nowrap}
+.deep-toggle input{accent-color:var(--cyan);width:15px;height:15px}
+.webhook-field{display:flex;flex:1 1 360px;flex-direction:column;gap:4px;min-width:0}
+.webhook-field label{font:10px var(--mono);letter-spacing:.08em;color:var(--txt-muted)}
+.webhook-field input{width:100%;background:var(--panel);border:1px solid var(--border);border-radius:5px;padding:8px 10px;color:var(--txt);font:11px var(--mono);outline:none}
+.webhook-field input:focus{border-color:var(--cyan)}
+.webhook-field span{font-size:10px;color:var(--txt-dim)}
+.discord-status{font:10px var(--mono);color:var(--green)}
+@media(max-width:600px){.scan-options{padding:10px 12px;align-items:flex-start}.webhook-field{flex-basis:100%}.deep-toggle{min-height:34px}}
+
 /* ── PROGRESS SCAN ─────────────────────────────────────────── */
 .scan-progress {
   display: none;
@@ -1293,6 +1306,10 @@ html, body {
           <div class="module-dot"></div>💳 Payment Security
           <span class="module-count"></span>
         </div>
+        <div class="module-item" data-mod="Deep Website Discovery">
+          <div class="module-dot"></div>Deep Discovery
+          <span class="module-count"></span>
+        </div>
       </div>
     </div>
 
@@ -1324,6 +1341,17 @@ html, body {
         </svg>
         SCAN
       </button>
+    </div>
+
+    <div class="scan-options">
+      <label class="deep-toggle"><input type="checkbox" id="deep-scan" checked> <span>DEEP WEBSITE DISCOVERY</span></label>
+      <div class="webhook-field">
+        <label for="discord-webhook">DISCORD COMPLETION WEBHOOK (OPTIONAL)</label>
+        <input id="discord-webhook" type="password" autocomplete="off" spellcheck="false"
+               placeholder="https://discord.com/api/webhooks/…">
+        <span>Used only for this scan. Do not share this URL; it contains a private token.</span>
+      </div>
+      <span class="discord-status" id="discord-status" aria-live="polite"></span>
     </div>
 
     <div class="scan-progress" id="scan-progress">
@@ -1417,7 +1445,7 @@ html, body {
 const BACKEND = window.location.origin;
 let allFindings = [];
 let currentFilter = "ALL";
-let totalModules = 10;
+let totalModules = 11;
 let doneModules = 0;
 
 // ── TOS ───────────────────────────────────────────────────
@@ -1482,6 +1510,8 @@ async function startScan() {
   document.getElementById("summary-bar").classList.remove("visible");
   document.getElementById("filters-bar").style.display = "none";
   document.getElementById("scan-progress").classList.add("visible");
+  const discordStatus = document.getElementById("discord-status");
+  if (discordStatus) discordStatus.textContent = "";
   document.getElementById("scan-btn").disabled = true;
   document.getElementById("share-btn").disabled = true;
   document.getElementById("score-num").textContent = "—";
@@ -1506,7 +1536,11 @@ async function startScan() {
     const resp = await fetch(`${BACKEND}/api/scan`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url })
+      body: JSON.stringify({
+        url,
+        deep_scan: document.getElementById("deep-scan").checked,
+        discord_webhook: document.getElementById("discord-webhook").value.trim()
+      })
     });
 
     const reader = resp.body.getReader();
@@ -1549,6 +1583,14 @@ function handleMsg(msg) {
     document.getElementById("share-btn").disabled = false;
     document.getElementById("summary-bar").classList.add("visible");
     document.getElementById("filters-bar").style.display = "flex";
+    const discordStatus = document.getElementById("discord-status");
+    const webhookConfigured = Boolean(document.getElementById("discord-webhook").value.trim());
+    if (discordStatus) {
+      discordStatus.textContent = webhookConfigured
+        ? (msg.discord_notified ? "✓ Discord notification sent" : "⚠ Scan finished; Discord notification could not be sent")
+        : "";
+      discordStatus.style.color = msg.discord_notified ? "var(--green)" : "var(--amber)";
+    }
     updateFilterButtons();
   } else if (msg.type === "error") {
     document.getElementById("scan-progress").classList.remove("visible");
