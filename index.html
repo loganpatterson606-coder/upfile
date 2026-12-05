@@ -858,6 +858,10 @@ html, body {
 .webhook-field input:focus{border-color:var(--cyan)}
 .webhook-field span{font-size:10px;color:var(--txt-dim)}
 .discord-status{font:10px var(--mono);color:var(--green)}
+.saved-preferences-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#saved-preferences-status{font:10px var(--mono);color:var(--txt-dim)}
+.clear-saved-preferences{background:transparent;border:1px solid var(--border);border-radius:4px;padding:4px 7px;color:var(--txt-muted);font:10px var(--mono);cursor:pointer}
+.clear-saved-preferences:hover{border-color:var(--cyan);color:var(--cyan)}
 @media(max-width:600px){.scan-options{padding:10px 12px;align-items:flex-start}.webhook-field{flex-basis:100%}.deep-toggle{min-height:34px}}
 
 /* ── PROGRESS SCAN ─────────────────────────────────────────── */
@@ -1349,7 +1353,11 @@ html, body {
         <label for="discord-webhook">DISCORD COMPLETION WEBHOOK (OPTIONAL)</label>
         <input id="discord-webhook" type="password" autocomplete="off" spellcheck="false"
                placeholder="https://discord.com/api/webhooks/…">
-        <span>Used only for this scan. Do not share this URL; it contains a private token.</span>
+        <span>Saved on this device for next time. Treat it like a password; anyone with access to this browser profile may be able to retrieve it.</span>
+        <div class="saved-preferences-row">
+          <span id="saved-preferences-status" aria-live="polite">Preferences stay in this browser.</span>
+          <button type="button" class="clear-saved-preferences" onclick="clearSavedPreferences()">Clear saved details</button>
+        </div>
       </div>
       <span class="discord-status" id="discord-status" aria-live="polite"></span>
     </div>
@@ -1493,6 +1501,8 @@ async function checkBackend() {
 async function startScan() {
   const url = document.getElementById("url-input").value.trim();
   if (!url) return;
+  // Remember the last target locally so the next visit is ready to scan.
+  try { localStorage.setItem("nova_last_scanned_website", url); } catch {}
 
   const online = await checkBackend();
   if (!online) {
@@ -1937,8 +1947,50 @@ document.getElementById("share-modal").addEventListener("click", function(e) {
   window.addEventListener("orientationchange", update, { passive: true });
 })();
 
+// ── LOCAL SCAN PREFERENCES ─────────────────────────────────
+// These values remain in this browser profile and are never synced to the NOVA backend.
+function initSavedPreferences() {
+  const target = document.getElementById("url-input");
+  const webhook = document.getElementById("discord-webhook");
+  const status = document.getElementById("saved-preferences-status");
+  if (!target || !webhook) return;
+  try {
+    const lastTarget = localStorage.getItem("nova_last_scanned_website");
+    const savedWebhook = localStorage.getItem("nova_discord_webhook");
+    if (lastTarget) target.value = lastTarget;
+    if (savedWebhook) webhook.value = savedWebhook;
+    if (status) status.textContent = (lastTarget || savedWebhook)
+      ? "Last website and webhook restored from this browser."
+      : "Preferences stay in this browser.";
+  } catch {
+    if (status) status.textContent = "Browser storage unavailable; details won't be remembered.";
+  }
+  webhook.addEventListener("input", () => {
+    try {
+      if (webhook.value.trim()) localStorage.setItem("nova_discord_webhook", webhook.value.trim());
+      else localStorage.removeItem("nova_discord_webhook");
+      if (status) status.textContent = "Webhook saved in this browser.";
+    } catch {
+      if (status) status.textContent = "Could not save webhook in this browser.";
+    }
+  });
+}
+function clearSavedPreferences() {
+  try {
+    localStorage.removeItem("nova_discord_webhook");
+    localStorage.removeItem("nova_last_scanned_website");
+  } catch {}
+  const webhook = document.getElementById("discord-webhook");
+  const target = document.getElementById("url-input");
+  const status = document.getElementById("saved-preferences-status");
+  if (webhook) webhook.value = "";
+  if (target) target.value = "";
+  if (status) status.textContent = "Saved website and webhook cleared.";
+}
+
 // ── INIT ──────────────────────────────────────────────────
 // Backend health checked after TOS accept
+initSavedPreferences();
 </script>
 </body>
 </html>
