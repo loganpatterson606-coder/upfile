@@ -1503,6 +1503,7 @@ async function startScan() {
   // Reset
   allFindings = [];
   doneModules = 0;
+  totalModules = document.getElementById("deep-scan").checked ? 11 : 10;
   currentFilter = "ALL";
 
   document.getElementById("results").innerHTML = "";
@@ -1855,6 +1856,10 @@ function buildReportText() {
     "",
   ];
 
+  const inventory = allFindings.find(f => f.id === "DEEP-SITE-INVENTORY");
+  if (inventory) {
+    lines.push("━━━ WEBSITE DISCOVERY ━━━", inventory.detail, inventory.evidence || "", "");
+  }
   const vulns = allFindings.filter(f => f.status === "VULNERABLE");
   for (const f of vulns) {
     lines.push(`[${f.severity}] ${f.name}`);
