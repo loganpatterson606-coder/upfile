@@ -1310,6 +1310,10 @@ html, body {
           <div class="module-dot"></div>💳 Payment Security
           <span class="module-count"></span>
         </div>
+        <div class="module-item" data-mod="Privilege & Admin Controls">
+          <div class="module-dot"></div>God Mode / Privilege
+          <span class="module-count"></span>
+        </div>
         <div class="module-item" data-mod="Deep Website Discovery">
           <div class="module-dot"></div>Deep Discovery
           <span class="module-count"></span>
@@ -1513,7 +1517,7 @@ async function startScan() {
   // Reset
   allFindings = [];
   doneModules = 0;
-  totalModules = document.getElementById("deep-scan").checked ? 11 : 10;
+  totalModules = document.getElementById("deep-scan").checked ? 12 : 11;
   currentFilter = "ALL";
 
   document.getElementById("results").innerHTML = "";
