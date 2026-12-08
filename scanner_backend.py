@@ -961,6 +961,125 @@ def deep_site_discovery(start_url: str) -> list:
     return findings
 
 
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PRIVILEGE / "GOD MODE" CHECK — passive client-side source review only
+# ─────────────────────────────────────────────────────────────────────────────
+
+def check_privilege_controls(url: str) -> list:
+    """Inspect public HTML/JS for admin hints; never execute or attempt a bypass."""
+    findings = []
+    parsed = urllib.parse.urlparse(url)
+    origin = (parsed.scheme.lower(), (parsed.hostname or "").lower(), parsed.port)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return findings
+
+    def same_origin(candidate):
+        p = urllib.parse.urlparse(candidate)
+        return (p.scheme.lower(), (p.hostname or "").lower(), p.port) == origin
+
+    sources, asset_urls = [], []
+    try:
+        page = requests.get(url, timeout=TIMEOUT, headers={"User-Agent": UA},
+                            allow_redirects=False, verify=False)
+        if page.status_code not in (200, 206):
+            return [{"id":"PRIV-SOURCE-UNAVAILABLE","name":"Privilege checker could not inspect page source",
+                     "severity":"INFO","status":"INFO",
+                     "detail":"The page did not return a directly inspectable success response. Admin authorization was not tested.",
+                     "evidence":"HTTP " + str(page.status_code)}]
+        if not any(x in page.headers.get("content-type", "").lower()
+                   for x in ("text/html", "application/xhtml+xml")):
+            return [{"id":"PRIV-NONHTML","name":"Privilege checker received non-HTML content",
+                     "severity":"INFO","status":"INFO",
+                     "detail":"No browser application source was inspected; server-side admin authorization remains unverified.",
+                     "evidence":page.headers.get("content-type", "content type unavailable")[:120]}]
+        soup = BeautifulSoup(page.text[:500000], "html.parser")
+        for script in soup.find_all("script"):
+            inline = script.string or script.get_text() or ""
+            if inline.strip():
+                sources.append((page.url + " · inline script", inline[:300000]))
+            raw_src = script.get("src")
+            if raw_src:
+                asset = urllib.parse.urljoin(page.url, raw_src)
+                if same_origin(asset) and asset not in asset_urls and len(asset_urls) < 15:
+                    asset_urls.append(asset)
+    except requests.RequestException:
+        return [{"id":"PRIV-SOURCE-ERROR","name":"Privilege checker source request failed",
+                 "severity":"INFO","status":"ERROR",
+                 "detail":"Could not retrieve the page source; no privilege conclusion can be made.",
+                 "evidence":"Request failed"}]
+
+    for asset in asset_urls:
+        try:
+            response = requests.get(asset, timeout=6, headers={"User-Agent": UA},
+                                    allow_redirects=False, verify=False, stream=True)
+            if response.status_code != 200 or not same_origin(response.url):
+                response.close()
+                continue
+            chunks, size = [], 0
+            for chunk in response.iter_content(16384):
+                if not chunk:
+                    continue
+                size += len(chunk)
+                if size > 300000:
+                    break
+                chunks.append(chunk)
+            response.close()
+            sources.append((asset, b"".join(chunks).decode("utf-8", errors="replace")))
+        except Exception:
+            continue
+
+    source_patterns = [
+        (re.compile(r"""(?:localStorage|sessionStorage)\s*(?:\.\s*getItem\s*\(\s*["'][^"']*(?:admin|role|privilege)[^"']*["']|\[\s*["'][^"']*(?:admin|role|privilege)[^"']*["']\s*\])""", re.I),
+         "Browser storage appears to be used for an admin/role/privilege value"),
+        (re.compile(r"""\b(?:isAdmin|is_admin|adminMode|godMode|isSuperuser)\s*[:=]\s*(?:true|["']admin["'])""", re.I),
+         "A client-side admin-mode flag or admin role literal was found"),
+        (re.compile(r"""\b(?:user|currentUser|account)\s*\.\s*(?:role|isAdmin|is_admin|permissions?)\b""", re.I),
+         "Client code reads a user role/admin/permission property"),
+        (re.compile(r"""\b(?:role|roles)\b.{0,80}["']admin["']""", re.I | re.S),
+         "Client code contains an admin role comparison or reference"),
+    ]
+    route_pattern = re.compile(r"""(?:/api/(?:v\d+/)?(?:admin|manage|users|roles|permissions)(?:[/?"'#]|\b)|/admin(?:/|\?|["'#]|\b))""", re.I)
+
+    matches, routes = [], []
+    for source_name, source in sources:
+        for pattern, label in source_patterns:
+            if pattern.search(source):
+                matches.append((label, source_name))
+                break
+        if route_pattern.search(source):
+            routes.append(source_name)
+
+    for index, (label, source_name) in enumerate(matches[:8], 1):
+        findings.append({"id":"PRIV-CLIENT-ADMIN-" + str(index),
+            "name":"Client-side admin/privilege control indicator",
+            "severity":"INFO","status":"INFO",
+            "detail":label + ". This is not proof of a vulnerability: client-side flags may only control the UI. The server must independently authenticate the user and authorize every privileged API request.",
+            "evidence":source_name[:240]})
+
+    if routes:
+        findings.append({"id":"PRIV-ADMIN-ROUTE-REFERENCES",
+            "name":"Admin-related route referenced in public client source",
+            "severity":"INFO","status":"INFO",
+            "detail":"Public source references an admin-related route. A route name or hidden admin page is not itself a vulnerability; verify that unauthenticated users receive no sensitive data and that every action enforces server-side role and object-level authorization.",
+            "evidence":"\n".join(routes[:8])[:1200]})
+
+    if not matches and not routes:
+        findings.append({"id":"PRIV-NO-CLIENT-SIGNAL",
+            "name":"No obvious client-side admin flag detected",
+            "severity":"INFO","status":"INFO",
+            "detail":"No common admin/role flag or admin-route pattern was identified in the inspected public source. This does not prove that privilege escalation is impossible; server-side authorization was not verified.",
+            "evidence":"Inspected page HTML and up to 15 same-origin JavaScript files; scripts were not executed."})
+
+    findings.append({"id":"PRIV-SERVER-AUTH-NOT-VERIFIED",
+        "name":"Server-side privilege enforcement requires verification",
+        "severity":"INFO","status":"INFO",
+        "detail":"A browser-console edit must never grant real privileges. Enforce roles and permissions on the server for every admin API request, deny by default, validate object ownership, and never trust role values sent by the browser. NOVA did not attempt an admin action or bypass authentication.",
+        "evidence":"Passive source inspection only; authenticated authorization testing was not performed."})
+    return findings
+
+
 def send_discord_completion(webhook_url: str, result: dict) -> bool:
     """Send a compact completion notice only to Discord webhook endpoints."""
     if not webhook_url:
@@ -1012,6 +1131,7 @@ def run_scan(url: str, q: queue.Queue, deep: bool = True, discord_webhook: str =
         ("CORS Policy",         lambda: check_cors(url)),
         ("Open Ports",          lambda: check_port_common(host)),
         ("Payment Security",    lambda: check_payment(url)),
+        ("Privilege & Admin Controls", lambda: check_privilege_controls(url)),
     ]
     if deep:
         checks.append(("Deep Website Discovery", lambda: deep_site_discovery(url)))
