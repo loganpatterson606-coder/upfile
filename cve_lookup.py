@@ -7,7 +7,7 @@ from flask import Blueprint, jsonify, request, send_from_directory
 cve_bp = Blueprint("cve_lookup", __name__)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 NVD_API = "https://services.nvd.nist.gov/rest/json/cves/2.0"
-CVE_RE = re.compile(r"^CVE-\\d{4}-\\d{4,}$", re.IGNORECASE)
+CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
 
 def _cvss(cve):
     metrics = cve.get("metrics", {})
