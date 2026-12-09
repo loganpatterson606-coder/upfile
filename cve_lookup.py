@@ -3,7 +3,7 @@ import os
 import re
 import hmac
 import hashlib
-from datetime import date
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 import psycopg
@@ -38,7 +38,7 @@ def _consume_daily_allowance(client_ip):
             cur.execute(
                 "INSERT INTO daily_lookup_limits (lookup_day, client_hash) VALUES (%s, %s) "
                 "ON CONFLICT DO NOTHING RETURNING client_hash",
-                (date.today(), identity),
+                (datetime.now(timezone.utc).date(), identity),
             )
             allowed = cur.fetchone() is not None
     return allowed
