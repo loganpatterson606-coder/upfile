@@ -1,6 +1,12 @@
 """Read-only NVD CVE lookup blueprint for the Vulnerability- project."""
 import os
 import re
+import hmac
+import hashlib
+from datetime import date
+from urllib.parse import urlparse
+
+import psycopg
 import requests
 from flask import Blueprint, jsonify, request, send_from_directory
 
@@ -8,6 +14,34 @@ cve_bp = Blueprint("cve_lookup", __name__)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 NVD_API = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
+
+def _consume_daily_allowance(client_ip):
+    """Atomically allow one lookup per client IP per UTC day using durable Postgres storage."""
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    secret = os.getenv("RATE_LIMIT_SECRET", "").encode("utf-8")
+    if not database_url or not secret:
+        raise RuntimeError("Daily lookup protection is not configured.")
+    # Render may provide postgres://; psycopg expects postgresql://.
+    if database_url.startswith("postgres://"):
+        database_url = "postgresql://" + database_url[len("postgres://"):]
+    identity = hmac.new(secret, (client_ip or "unknown").encode("utf-8"), hashlib.sha256).hexdigest()
+    with psycopg.connect(database_url, connect_timeout=8) as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS daily_lookup_limits (
+                    lookup_day DATE NOT NULL,
+                    client_hash CHAR(64) NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (lookup_day, client_hash)
+                )
+            """)
+            cur.execute(
+                "INSERT INTO daily_lookup_limits (lookup_day, client_hash) VALUES (%s, %s) "
+                "ON CONFLICT DO NOTHING RETURNING client_hash",
+                (date.today(), identity),
+            )
+            allowed = cur.fetchone() is not None
+    return allowed
 
 def _cvss(cve):
     metrics = cve.get("metrics", {})
@@ -43,6 +77,15 @@ def cve_lookup_api():
     query = str(body.get("query", "")).strip()
     if not query or len(query) > 120:
         return jsonify({"error": "Enter a CVE ID or product keyword (maximum 120 characters)."}), 400
+    if body.get("termsAccepted") is not True:
+        return jsonify({"error": "Please accept the Terms of Service and authorization warning before searching."}), 400
+    try:
+        allowed = _consume_daily_allowance(request.remote_addr)
+    except (psycopg.Error, RuntimeError):
+        return jsonify({"error": "Daily lookup protection is unavailable. Please try again later."}), 503
+    if not allowed:
+        return jsonify({"error": "Daily limit reached. This service allows one lookup per day from this network."}), 429
+
     params = {"resultsPerPage": 10}
     if CVE_RE.fullmatch(query):
         params["cveId"] = query.upper()
