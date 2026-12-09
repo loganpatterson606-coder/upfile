@@ -1,21 +1,9 @@
 services:
   - type: web
-    name: vulnscan
+    name: vulnerability-intelligence
     runtime: python
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn scanner_backend:app --bind 0.0.0.0:$PORT --workers 2 --timeout 120 --worker-class sync
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 120
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
-      - key: AI_PROVIDER
-        value: gemini
-      - key: GEMINI_API_KEY
-        sync: false
-      - key: GEMINI_MODEL
-        value: gemini-3.5-flash
-      - key: OPENAI_API_KEY
-        sync: false
-      - key: OPENAI_MODEL
-        value: gpt-4o-mini
-      - key: AI_TIMEOUT
-        value: "25"
