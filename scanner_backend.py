@@ -21,6 +21,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, static_folder=BASE_DIR, template_folder=BASE_DIR)
 CORS(app)
 
+# Read-only NVD CVE intelligence page and API.
+from cve_lookup import cve_bp
+app.register_blueprint(cve_bp)
+
+
 UA = "Mozilla/5.0 (compatible; VulnScanner/1.0; +https://github.com/scanner)"
 TIMEOUT = 8
 
