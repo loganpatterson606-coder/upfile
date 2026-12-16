@@ -1,13 +1,34 @@
 services:
   - type: web
-    name: vulnerability-intelligence
+    name: parcel-file-host
     runtime: python
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 120
+    healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
-      - key: DATABASE_URL
-        sync: false
-      - key: RATE_LIMIT_SECRET
-        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: STORAGE_BACKEND
+        value: local
+      - key: UPLOAD_DIR
+        value: ./data/uploads
+      - key: MAX_UPLOAD_MB
+        value: "100"
+      - key: UPLOADS_PER_HOUR
+        value: "20"
+# IMPORTANT: Render free local disk is ephemeral, including SQLite metadata.
+# For persistent public use, set STORAGE_BACKEND=s3 and add these secrets/settings:
+# S3_BUCKET, S3_ENDPOINT_URL, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_REGION=auto
+# DATABASE_URL=postgresql://... (external managed Postgres; optional for local/demo).
+# Optional paid Render cron service with the SAME env group and Postgres/S3:
+# - type: cron
+#   name: parcel-cleanup
+#   runtime: python
+#   schedule: "*/30 * * * *"
+#   buildCommand: pip install -r requirements.txt
+#   startCommand: flask --app app cleanup
+# A separate cron cannot clean a web service's local disk or SQLite file.
