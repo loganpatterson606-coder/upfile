@@ -16,6 +16,9 @@ from db import transaction, bundles, files, counters, reports
 from storage import get_storage
 
 bp = Blueprint('files', __name__)
+# Unfinished uploads stay private; long uploads get a day before they count as abandoned.
+DRAFT_TTL = 86400
+MAX_FILES = 100
 
 
 def now():
@@ -33,7 +36,7 @@ def token_ok(bundle, token):
 def dead(bundle):
     return (bundle['deleted'] or (bundle['expires'] is not None and bundle['expires'] <= now())
             or (bundle['download_limit'] is not None and bundle['downloads'] >= bundle['download_limit'])
-            or (not bundle['active'] and bundle['created'] < now() - 3600))
+            or (not bundle['active'] and bundle['created'] < now() - DRAFT_TTL))
 
 
 def purge(bundle):
@@ -52,7 +55,7 @@ def cleanup():
         rows = conn.execute(select(bundles).where(or_(
             bundles.c.deleted == 1, bundles.c.expires <= now(),
             and_(bundles.c.download_limit.is_not(None), bundles.c.downloads >= bundles.c.download_limit),
-            and_(bundles.c.active == 0, bundles.c.created < now()-3600)))).mappings().all()
+            and_(bundles.c.active == 0, bundles.c.created < now()-DRAFT_TTL)))).mappings().all()
         conn.execute(delete(counters).where(counters.c.reset < now()))
     for row in rows:
         purge(row)
@@ -131,39 +134,48 @@ def options(form):
                 title=form.get('title', '').strip()[:200], note=form.get('note', '').strip()[:2000]), password
 
 
+def open_for_upload(conn, bundle, adding):
+    """Lock the draft row and return its current total size; abort if it can't take more files."""
+    # Serialize append/finalize/manage operations on this transfer.
+    conn.execute(update(bundles).where(bundles.c.id == bundle['id']).values(active=bundles.c.active))
+    fresh = conn.execute(select(bundles).where(bundles.c.id == bundle['id'])).mappings().one()
+    if fresh['active'] or fresh['deleted']:
+        abort(400, description='This transfer is already closed to uploads.')
+    total, count = conn.execute(select(func.coalesce(func.sum(files.c.size), 0), func.count())
+                                .where(files.c.bundle_id == bundle['id'])).one()
+    if count + adding > MAX_FILES:
+        abort(400, description=f'A transfer can contain up to {MAX_FILES} files.')
+    return total
+
+
 def add_files(bundle, incoming):
     incoming = [item for item in incoming if item.filename]
     if not incoming:
         abort(400, description='Choose at least one file first.')
+    with transaction() as conn:
+        open_for_upload(conn, bundle, len(incoming))
+    # Copy to storage outside any database transaction: big files take a while and
+    # must not hold the SQLite write lock. Metadata is checked again before insert.
     stored = []
     try:
+        for item in incoming:
+            key = secrets.token_hex(24)
+            size = get_storage().put(key, item.stream)
+            # Remove path components and control characters, preserve Unicode names.
+            name = item.filename.replace('\\', '/').split('/')[-1]
+            name = ''.join(c for c in name if ord(c) >= 32 and ord(c) != 127)[:240] or 'file'
+            stored.append(dict(key=key, size=size, name=name,
+                               mime=mimetypes.guess_type(name)[0] or 'application/octet-stream'))
         with transaction() as conn:
-            # Serialize append/finalize/manage operations on this transfer.
-            conn.execute(update(bundles).where(bundles.c.id == bundle['id']).values(active=bundles.c.active))
-            fresh = conn.execute(select(bundles).where(bundles.c.id == bundle['id'])).mappings().one()
-            if fresh['active'] or fresh['deleted']:
-                abort(400, description='This transfer is already closed to uploads.')
-            previous = conn.execute(select(func.coalesce(func.sum(files.c.size), 0), func.count())
-                                    .where(files.c.bundle_id == bundle['id'])).one()
-            total, count = previous
-            if count + len(incoming) > 100:
-                abort(400, description='A transfer can contain up to 100 files.')
-            for item in incoming:
-                key = secrets.token_hex(24)
-                stored.append(key)
-                size = get_storage().put(key, item.stream)
-                total += size
-                if total > current_app.config['MAX_CONTENT_LENGTH']:
-                    abort(413)
-                # Remove path components and control characters, preserve Unicode names.
-                name = item.filename.replace('\\', '/').split('/')[-1]
-                name = ''.join(c for c in name if ord(c) >= 32 and ord(c) != 127)[:240] or 'file'
-                mime = mimetypes.guess_type(name)[0] or 'application/octet-stream'
-                conn.execute(files.insert().values(id=secrets.token_urlsafe(8), bundle_id=bundle['id'],
-                             key=key, name=name, size=size, mime=mime))
-    except Exception:
-        for key in stored:
-            get_storage().delete(key)
+            total = open_for_upload(conn, bundle, len(incoming)) + sum(f['size'] for f in stored)
+            limit = current_app.config['MAX_CONTENT_LENGTH']
+            if limit and total > limit:
+                abort(413)
+            for item in stored:
+                conn.execute(files.insert().values(id=secrets.token_urlsafe(8), bundle_id=bundle['id'], **item))
+    except BaseException:
+        for item in stored:
+            get_storage().delete(item['key'])
         raise
 
 

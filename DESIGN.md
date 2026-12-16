@@ -13,8 +13,9 @@ A consumer app surface, operated to send and receive files, not a marketing site
 Owner asked: no emojis or decorative glyphs, darker colour, less "AI", "clean but not that clean". The interface now reads as a small hand-built utility, not a template.
 - Ground: warm ink #171614, panel #1d1c19, field #110f0e, raised #26241f. Lines #34312c / #4a463f do the separating; no shadows, gradients or glass.
 - Text: off-white #e6e1d6, muted #a8a296 (~7:1 on ground), dim #8f897d (~5:1, AA). One accent: muted ochre #c9a052 (hover #ddb66a) with ink text on it. Error #e5876b.
-- Type: Hanken Grotesk body 15px; headings small (32/28/26 h1, 15px section heads); system monospace 12px for metadata: sizes, counts, expiry, limits, captions.
-- Shape: 2px radius, 1px borders, bordered panels split by rules, tight 10-18px padding, 56px header with ruled nav cells. Gates and prose left-aligned, not centred.
+- Type: Hanken Grotesk body 15px; headings small (28 h1, 24 gate/mobile h1, 15px section heads); system monospace 12px for metadata: sizes, counts, expiry, limits, captions.
+- Shape: 2px radius, 1px borders, 56px header with ruled nav cells. One border per surface: panels keep their outline and column rule, but section heads, the share aside, file-type tags and preview captions have no extra rules; space separates them.
+- Spacing (2026-12 cleaner pass): steps of 8 / 16 / 24 / 40. Panels 24px padding (16 on mobile), 16px between fields, 40px above page headings. Inputs and selects are a fixed 40px, matching buttons. Gates and prose left-aligned, not centred.
 - Copy: short functional labels ("Upload files", "Link settings", "Password required", "Download"). No slogans, eyebrows, step numbers, arrows or status dots. Errors: "Not found", "Link closed", "Too many requests".
 - Text previews render on the dark field colour; QR code keeps a white quiet zone for scanning.
 

@@ -1,4 +1,5 @@
 """Parcel: account-free file sharing, built with Flask."""
+import errno
 import os
 import secrets
 import time
@@ -39,16 +40,18 @@ def create_app(config=None):
         SECRET_KEY=_stable_secret(data),
         DATABASE_URL=os.environ.get('DATABASE_URL') or f'sqlite:///{data.resolve()}/metadata.sqlite',
         UPLOAD_DIR=os.environ.get('UPLOAD_DIR', str(data / 'uploads')),
-        MAX_UPLOAD_MB=int(os.environ.get('MAX_UPLOAD_MB', '100')),
+        # Unset or 0 means no per-transfer size cap.
+        MAX_UPLOAD_MB=int(os.environ.get('MAX_UPLOAD_MB') or 0),
         UPLOADS_PER_HOUR=int(os.environ.get('UPLOADS_PER_HOUR', '20')),
         STORAGE_BACKEND=os.environ.get('STORAGE_BACKEND', 'local'),
         SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
         SESSION_COOKIE_SECURE=os.environ.get('COOKIE_SECURE', 'false').lower() == 'true',
+        # Applies to non-file fields only; file parts spool to temporary disk.
         MAX_FORM_MEMORY_SIZE=256*1024, MAX_FORM_PARTS=200)
     for key in ('S3_BUCKET', 'S3_ENDPOINT_URL', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_REGION'):
         app.config[key] = os.environ.get(key)
     app.config.update(config or {})
-    app.config['MAX_CONTENT_LENGTH'] = app.config['MAX_UPLOAD_MB'] * 1024 * 1024
+    app.config['MAX_CONTENT_LENGTH'] = (app.config['MAX_UPLOAD_MB'] or 0) * 1024 * 1024 or None
     data.mkdir(parents=True, exist_ok=True)
     db_url = app.config['DATABASE_URL']
     if db_url.startswith('sqlite:///'):
@@ -87,6 +90,17 @@ def create_app(config=None):
         if request.path.startswith('/api/'):
             return {'error': message}, 413
         return render_template('error.html', heading='File too large', message=message), 413
+
+    @app.errorhandler(OSError)
+    def disk_full(err):
+        # Partial objects are removed by the storage adapter; spooled temp files are anonymous.
+        if err.errno not in (errno.ENOSPC, errno.EDQUOT):
+            raise err
+        app.logger.error('Upload failed: server storage is full')
+        message = 'The server ran out of storage space, so nothing was saved. Try again later.'
+        if request.path.startswith('/api/'):
+            return {'error': message}, 507
+        return render_template('error.html', heading='Storage full', message=message), 507
 
     @app.errorhandler(400)
     @app.errorhandler(404)
