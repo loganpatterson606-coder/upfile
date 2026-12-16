@@ -38,7 +38,7 @@ if ($('#clear-recent')) $('#clear-recent').onclick = () => { try { localStorage.
 if ($('#upload-form')) {
   let files = [], uploading = false;
   const picker = $('#file-picker'), queue = $('#file-queue'), drop = $('#dropzone');
-  const human = size => size < 1024 ? `${size} B` : size < 1048576 ? `${(size/1024).toFixed(1)} KB` : `${(size/1048576).toFixed(1)} MB`;
+  const human = size => size < 1024 ? `${size} B` : size < 1048576 ? `${(size/1024).toFixed(1)} KB` : size < 1073741824 ? `${(size/1048576).toFixed(1)} MB` : `${(size/1073741824).toFixed(2)} GB`;
   function draw() {
     queue.replaceChildren();
     files.forEach((file, index) => {
@@ -64,13 +64,12 @@ if ($('#upload-form')) {
       const xhr = new XMLHttpRequest(), data = new FormData(); data.append('files', file);
       const progress = $(`#progress-${index}`); progress.hidden = false;
       xhr.upload.onprogress = e => { if(e.lengthComputable) { progress.value = e.loaded / e.total * 100; } };
-      xhr.open('POST', url); xhr.setRequestHeader('X-CSRF-Token', csrf); xhr.timeout = 600000;
+      xhr.open('POST', url); xhr.setRequestHeader('X-CSRF-Token', csrf); xhr.timeout = 0; // big files take as long as they take
       xhr.onload = () => { let result; try { result = JSON.parse(xhr.responseText); } catch { result = {}; }
         if (xhr.status >= 200 && xhr.status < 300) { progress.value = 100; resolve(result); }
         else reject(new Error(result.error || 'Upload failed. Please try again.'));
       };
       xhr.onerror = () => reject(new Error('Connection lost. Check your connection and try again.'));
-      xhr.ontimeout = () => reject(new Error('That upload took too long. Please try a smaller transfer.'));
       xhr.send(data);
     });
   }

@@ -3,7 +3,8 @@ services:
     name: parcel-file-host
     runtime: python
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 120
+    # Workers, threads, bind and timeout live in gunicorn.conf.py (auto-loaded).
+    startCommand: gunicorn app:app
     healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION
@@ -16,8 +17,6 @@ services:
         value: local
       - key: UPLOAD_DIR
         value: ./data/uploads
-      - key: MAX_UPLOAD_MB
-        value: "100"
       - key: UPLOADS_PER_HOUR
         value: "20"
 # IMPORTANT: Render free local disk is ephemeral, including SQLite metadata.

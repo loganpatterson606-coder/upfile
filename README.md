@@ -15,7 +15,7 @@ export SECRET_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token_he
 .venv/bin/flask --app app cleanup
 ```
 
-No external services or credentials needed for local storage and SQLite. Files stream through bounded chunks; Flask/Werkzeug spools multipart uploads to temporary disk. Up to 100 files and 100 MB **total per transfer** by default. Multipart request overhead counts toward the server's per-request size ceiling too. The browser uploads files sequentially with real per-file XHR progress and finalizes one bundle link. Incomplete transfers are private and expire after an hour.
+No external services or credentials needed for local storage and SQLite. Files stream through bounded chunks; Flask/Werkzeug spools multipart uploads to temporary disk. No size limit by default: up to 100 files per transfer, any size. Set `MAX_UPLOAD_MB` to add a cap. Each file streams to disk (or S3/R2) in 64 KB chunks, so memory stays flat for big uploads; the host needs free disk for the file plus its temporary copy. A full disk returns a clear "Storage full" error and removes the partial file. The browser uploads files sequentially with real per-file XHR progress and finalizes one bundle link. Incomplete transfers are private and are cleaned up after a day.
 
 ## Features
 
@@ -38,7 +38,7 @@ No external services or credentials needed for local storage and SQLite. Files s
 | `DATA_DIR` | `./data` | Default SQLite directory and default upload parent. |
 | `STORAGE_BACKEND` | `local` | `local` or `s3`. |
 | `UPLOAD_DIR` | `./data/uploads` | Local objects, random names only. |
-| `MAX_UPLOAD_MB` | `100` | Request and total-transfer cap, in MiB. |
+| `MAX_UPLOAD_MB` | unset (no limit) | Optional request and total-transfer cap, in MiB. `0` or unset means unlimited. |
 | `UPLOADS_PER_HOUR` | `20` | Per-client IP upload-creation allowance, shared in the database. |
 | `COOKIE_SECURE` | `false` | Set `true` behind HTTPS (Render blueprint does). |
 | `PORT` | `5000` | Local server port. Gunicorn uses Render's `$PORT`. |
@@ -52,7 +52,7 @@ SQLAlchemy Core is the only database abstraction: one small portable schema, exp
 
 ## Deploy on Render with Cloudflare R2
 
-1. Create a Render web service from `render.yaml`. Python stays at 3.11; start is `gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 120`. Render generates `SECRET_KEY`; keep it stable.
+1. Create a Render web service from `render.yaml`. Python stays at 3.11; start is `gunicorn app:app`; `gunicorn.conf.py` (auto-loaded from the repo root) sets `$PORT`, 2 threaded workers (`gthread`, 8 threads) and a 600s timeout so slow uploads aren't cut off. It applies even if your Render service has its own start command, as long as that command doesn't pass `--worker-class`. Override with `WEB_CONCURRENCY`, `GUNICORN_THREADS`, `GUNICORN_TIMEOUT`. Render generates `SECRET_KEY`; keep it stable.
 2. **Free Render disk is ephemeral.** Both local uploads **and SQLite metadata** can disappear on deploy/restart. The blueprint's local mode is for evaluation only, not persistent hosting. Use an R2 bucket **and managed Postgres** (or a paid persistent disk with SQLite/local mode) for persistence.
 3. Create a private R2 bucket and a scoped API token with object read/write/delete access only to that bucket. Set `STORAGE_BACKEND=s3`, `S3_BUCKET`, `S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION=auto` in Render's environment. Keep the bucket private: downloads are proxied through the app so passwords/limits apply; public bucket URLs bypass protection. No bucket CORS is needed.
 4. Set `DATABASE_URL` to the managed Postgres connection URL. Provisioning/billing and a free tier are provider-dependent; a free UI doesn't promise cost-free infrastructure. Uploaded objects must never be publicly executable from the app's origin.
