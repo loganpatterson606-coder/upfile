@@ -8,8 +8,8 @@ document.querySelectorAll('[data-confirm]').forEach(form => form.addEventListene
 }));
 document.querySelectorAll('[data-copy]').forEach(button => button.addEventListener('click', async () => {
   const input = document.getElementById(button.dataset.copy);
-  try { await navigator.clipboard.writeText(input.value); button.textContent = 'Copied!'; }
-  catch { input.focus(); input.select(); button.textContent = 'Select & copy'; }
+  try { await navigator.clipboard.writeText(input.value); button.textContent = 'Copied'; }
+  catch { input.focus(); input.select(); button.textContent = 'Press Ctrl+C'; }
 }));
 function countdown() {
   document.querySelectorAll('[data-expiry]').forEach(el => {
@@ -27,7 +27,7 @@ function recent() {
   const items = saved(); $('#recent').hidden = !items.length; $('#recent-list').replaceChildren();
   items.forEach(item => {
     const li = document.createElement('li'), span = document.createElement('span'), a = document.createElement('a');
-    span.textContent = item.title || 'Untitled transfer'; a.textContent = 'Manage ↗';
+    span.textContent = item.title || 'Untitled transfer'; a.textContent = 'Manage';
     // localStorage is untrusted input; only same-origin manage paths may become links.
     try { const u = new URL(item.manage_url, location.origin); if (u.origin !== location.origin || !u.pathname.startsWith('/m/')) return; a.href = u.href; } catch { return; }
     li.append(span, a); $('#recent-list').append(li);
@@ -44,7 +44,7 @@ if ($('#upload-form')) {
     files.forEach((file, index) => {
       const li = document.createElement('li'), content = document.createElement('div'), title = document.createElement('span'), detail = document.createElement('small'), remove = document.createElement('button'), progress = document.createElement('progress');
       content.className = 'queue-file'; title.textContent = file.name; detail.textContent = human(file.size); progress.max = 100; progress.value = 0; progress.hidden = true; progress.id = `progress-${index}`; progress.setAttribute('aria-label', `Upload progress for ${file.name}`);
-      remove.className = 'remove-file'; remove.type = 'button'; remove.textContent = '×'; remove.setAttribute('aria-label', `Remove ${file.name}`);
+      remove.className = 'remove-file'; remove.type = 'button'; remove.textContent = 'Remove'; remove.setAttribute('aria-label', `Remove ${file.name}`);
       remove.onclick = () => { if (!uploading) { files.splice(index, 1); draw(); } };
       content.append(title, progress); li.append(content, detail, remove); queue.append(li);
     });
@@ -57,7 +57,7 @@ if ($('#upload-form')) {
   drop.addEventListener('drop', e => add(e.dataTransfer.files));
   async function post(url, data) {
     const response = await fetch(url, { method:'POST', headers:{ 'X-CSRF-Token':csrf }, body:data });
-    const result = await response.json(); if (!response.ok) throw new Error(result.error || 'The transfer couldn’t be saved. Please try again.'); return result;
+    const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Couldn’t save the transfer. Try again.'); return result;
   }
   function uploadOne(url, file, index) {
     return new Promise((resolve, reject) => {
@@ -76,9 +76,9 @@ if ($('#upload-form')) {
   }
   $('#upload-form').onsubmit = async e => {
     e.preventDefault(); if (uploading) return;
-    if (!files.length) { $('#upload-error').textContent = 'Pick a file first — anything you’d like to share.'; $('#browse').focus(); return; }
-    if (files.length > 100) { $('#upload-error').textContent = 'Keep each transfer to 100 files or fewer.'; return; }
-    uploading = true; $('#send').disabled = true; $('#send').textContent = 'Packing your files…'; $('#upload-error').textContent = '';
+    if (!files.length) { $('#upload-error').textContent = 'Add at least one file.'; $('#browse').focus(); return; }
+    if (files.length > 100) { $('#upload-error').textContent = '100 files max per transfer.'; return; }
+    uploading = true; $('#send').disabled = true; $('#send').textContent = 'Starting…'; $('#upload-error').textContent = '';
     try {
       const result = await post('/api/upload', new FormData(e.target));
       const path = `/api/upload/${result.id}/${result.token}`;
@@ -90,6 +90,6 @@ if ($('#upload-form')) {
       $('#success').scrollIntoView({block:'start', behavior:'smooth'});
       $('#share-link').focus({preventScroll:true});
     } catch (err) { $('#upload-error').textContent = err.message; }
-    finally { uploading = false; $('#send').disabled = false; $('#send').innerHTML = 'Create share link <span aria-hidden="true">↗</span>'; }
+    finally { uploading = false; $('#send').disabled = false; $('#send').textContent = 'Create link'; }
   };
 }
