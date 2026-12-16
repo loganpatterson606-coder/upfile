@@ -1,6 +1,7 @@
 """Parcel: account-free file sharing, built with Flask."""
 import os
 import secrets
+import time
 from pathlib import Path
 import click
 from flask import Flask, request, session, abort, render_template
@@ -9,11 +10,33 @@ from db import init_db
 from storage import LocalStorage, S3Storage
 
 
+def _stable_secret(data: Path) -> str:
+    """Return SECRET_KEY, or one shared secret kept in DATA_DIR so every worker agrees."""
+    env = os.environ.get('SECRET_KEY')
+    if env:
+        return env
+    data.mkdir(parents=True, exist_ok=True)
+    path = data / '.secret_key'
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        for _ in range(50):
+            value = path.read_text().strip()
+            if value:
+                return value
+            time.sleep(0.02)
+        raise RuntimeError('secret key file is empty')
+    value = secrets.token_hex(32)
+    with os.fdopen(fd, 'w') as fh:
+        fh.write(value)
+    return value
+
+
 def create_app(config=None):
     app = Flask(__name__)
     data = Path(os.environ.get('DATA_DIR', './data'))
     app.config.from_mapping(
-        SECRET_KEY=os.environ.get('SECRET_KEY') or secrets.token_hex(32),
+        SECRET_KEY=_stable_secret(data),
         DATABASE_URL=os.environ.get('DATABASE_URL') or f'sqlite:///{data.resolve()}/metadata.sqlite',
         UPLOAD_DIR=os.environ.get('UPLOAD_DIR', str(data / 'uploads')),
         MAX_UPLOAD_MB=int(os.environ.get('MAX_UPLOAD_MB', '100')),
