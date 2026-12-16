@@ -9,6 +9,16 @@ A consumer app surface, operated to send and receive files, not a marketing site
 5. Manage: status/count, editable rules, irreversible delete isolated.
 6. Closed/error, report, terms: plain explanations and a route back.
 
+## Direction (2026-12 restyle: darker, rougher)
+Owner asked: no emojis or decorative glyphs, darker colour, less "AI", "clean but not that clean". The interface now reads as a small hand-built utility, not a template.
+- Ground: warm ink #171614, panel #1d1c19, field #110f0e, raised #26241f. Lines #34312c / #4a463f do the separating; no shadows, gradients or glass.
+- Text: off-white #e6e1d6, muted #a8a296 (~7:1 on ground), dim #8f897d (~5:1, AA). One accent: muted ochre #c9a052 (hover #ddb66a) with ink text on it. Error #e5876b.
+- Type: Hanken Grotesk body 15px; headings small (32/28/26 h1, 15px section heads); system monospace 12px for metadata: sizes, counts, expiry, limits, captions.
+- Shape: 2px radius, 1px borders, bordered panels split by rules, tight 10-18px padding, 56px header with ruled nav cells. Gates and prose left-aligned, not centred.
+- Copy: short functional labels ("Upload files", "Link settings", "Password required", "Download"). No slogans, eyebrows, step numbers, arrows or status dots. Errors: "Not found", "Link closed", "Too many requests".
+- Text previews render on the dark field colour; QR code keeps a white quiet zone for scanning.
+
+## Previous direction (superseded)
 ## References and extraction
 - Basecamp: warm working environment and human copy; borrow density rhythm and explicit labels, not its branding. 16px body, 24px section headings, 32px working gaps.
 - Notion: files/content own the interface; quiet chrome, filled surface separation, simple file rows. Borrow information architecture, 48px actions and non-card listing.

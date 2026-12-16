@@ -34,7 +34,7 @@ def test_binary_roundtrip(app, client, csrf):
 def test_password_wrong_right_and_preview_gate(app, client, csrf):
     result = upload(client, csrf, b'hello', 'hello.txt', password='secret')
     url = file_url(app, result)
-    assert b'A password' in client.get(result['share_url']).data
+    assert b'Password required' in client.get(result['share_url']).data
     assert client.get(url).status_code == 403
     assert client.get(url+'?preview=1').status_code == 403
     assert client.post(result['share_url'], data={'csrf':csrf,'password':'bad'}).status_code == 401
@@ -72,12 +72,12 @@ def test_manage_edit_delete_and_invalid_token(app, client, csrf):
         'expiry':'86400', 'download_limit':'4', 'password':'new password'})
     assert response.status_code == 200
     assert b'New title' in response.data
-    assert b'A password' in client.get(result['share_url']).data
+    assert b'Password required' in client.get(result['share_url']).data
     client.post(result['share_url'], data={'csrf':csrf,'password':'new password'})
     assert b'New title' in client.get(result['share_url']).data
     client.post(result['manage_url'], data={'csrf':csrf,'remove_password':'1'})
     other = app.test_client()
-    assert b'Good things inside' in other.get(result['share_url']).data
+    assert b'Untitled transfer' in other.get(result['share_url']).data
     assert client.post(result['manage_url'], data={'csrf':csrf,'action':'delete'}).status_code == 200
     assert client.get(result['share_url']).status_code == 410
 

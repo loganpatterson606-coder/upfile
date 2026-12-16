@@ -86,7 +86,7 @@ def create_app(config=None):
         message = f"That upload is too large. Keep the entire transfer under {app.config['MAX_UPLOAD_MB']} MB."
         if request.path.startswith('/api/'):
             return {'error': message}, 413
-        return render_template('error.html', heading='A little too large', message=message), 413
+        return render_template('error.html', heading='File too large', message=message), 413
 
     @app.errorhandler(400)
     @app.errorhandler(404)
@@ -95,7 +95,7 @@ def create_app(config=None):
     def error(err):
         if request.path.startswith('/api/'):
             return {'error': err.description}, err.code
-        headings = {400:'Check that again',404:'Nothing here',410:'This link has closed',429:'Take a short break'}
+        headings = {400:'Bad request',404:'Not found',410:'Link closed',429:'Too many requests'}
         return render_template('error.html', heading=headings[err.code], message=err.description), err.code
 
     from files import bp, cleanup
