@@ -212,3 +212,12 @@ def test_lazy_cleanup_does_not_break_started_download(app, client, csrf):
     assert client.get(result['share_url']).status_code == 410
     assert response.data == data
     response.close()
+
+
+def test_secret_key_shared_without_env(tmp_path, monkeypatch):
+    from app import _stable_secret
+    monkeypatch.delenv('SECRET_KEY', raising=False)
+    first = _stable_secret(tmp_path)
+    assert first and _stable_secret(tmp_path) == first
+    monkeypatch.setenv('SECRET_KEY', 'from-env')
+    assert _stable_secret(tmp_path) == 'from-env'
